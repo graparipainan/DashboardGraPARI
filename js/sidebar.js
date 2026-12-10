@@ -521,7 +521,23 @@ export function initPageShell(activePageId, onReady) {
       await onReady(ctx);
     } catch (err) {
       showLoadingState(false);
-      showToast(err?.message || 'Gagal memuat data Firestore.', 'error');
+      // Tetap tampilkan Sidebar & Topbar agar menu navigasi tidak hilang saat ada error izin Firestore
+      const fallbackSession = {
+        branch: { branchName: 'Branch Padang', unitList: DEFAULT_BRANCH_UNITS },
+        member: {
+          displayName: user.displayName || user.email || 'Petugas GraPARI',
+          unitName: 'Belum Terhubung',
+          role: 'member',
+        },
+        isAdmin: false,
+      };
+      renderSidebar(activePageId, fallbackSession);
+      renderTopbar(activePageId, fallbackSession, 'ALL', () => {});
+      showToast(
+        'Izin Firestore ditolak. Pastikan firestore.rules terbaru sudah di-Publish di Firebase Console.',
+        'error'
+      );
+      console.error('Gagal bootstrap workspace:', err);
     }
   });
 }
