@@ -1,5 +1,3 @@
-import Papa from 'papaparse';
-
 export const DEFAULT_GAS_EXEC_URL =
   'https://script.google.com/macros/s/AKfycbz_DmLDo66qcm9rA_AoBbAgFU5dl9WyUKAFpXppy-VD7H9YOVUiVPz7bH4WFMykUC35Zw/exec';
 
@@ -468,20 +466,107 @@ export function computeTnpsAnalytics(rowsMap, filters, csList = []) {
   };
 }
 
+/**
+ * Parser CSV native (zero dependency, langsung jalan di browser & GitHub Pages).
+ * Mendukung delimiter koma (,) maupun titik koma (;) khas Excel Indonesia.
+ */
+export function parseCsvText(rawText) {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const firstLine = text.split(/\r?\n/)[0] || '';
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  const semiCount = (firstLine.match(/;/g) || []).length;
+  const delimiter = semiCount > commaCount ? ';' : ',';
+
+  const matrix = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r' && next === '\n') {
+      row.push(field);
+      matrix.push(row);
+      row = [];
+      field = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      row.push(field);
+      matrix.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    matrix.push(row);
+  }
+
+  const nonEmpty = matrix.filter((r) => r.some((cell) => String(cell).trim() !== ''));
+  if (nonEmpty.length < 2) return [];
+
+  const headers = nonEmpty[0].map((h) => String(h || '').trim());
+  const objects = [];
+  for (let i = 1; i < nonEmpty.length; i++) {
+    const values = nonEmpty[i];
+    const obj = {};
+    headers.forEach((key, idx) => {
+      if (key) obj[key] = values[idx] !== undefined ? values[idx] : '';
+    });
+    objects.push(obj);
+  }
+  return objects;
+}
+
 export function parseCsvFile(file) {
   return new Promise((resolve, reject) => {
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: (results) => resolve(results.data || []),
-      error: (err) => reject(err),
-    });
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        resolve(parseCsvText(reader.result));
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(new Error('Gagal membaca file CSV.'));
+    reader.readAsText(file, 'UTF-8');
   });
 }
 
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export function downloadCsv(filename, rows) {
-  const csv = Papa.unparse(rows);
-  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  const headers = Object.keys(rows[0]);
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => headers.map((h) => escapeCsvCell(row[h])).join(',')),
+  ];
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
