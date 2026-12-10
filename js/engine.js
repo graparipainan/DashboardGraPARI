@@ -184,39 +184,137 @@ export function isPeopleCategory(mainCat) {
   return norm === 'customer service' || norm === 'pelayanan pelanggan';
 }
 
-export function parseSurveyDateInfo(dateStr) {
+const MONTH_NAME_MAP = {
+  jan: 1, januari: 1, january: 1,
+  feb: 2, februari: 2, february: 2,
+  mar: 3, maret: 3, march: 3,
+  apr: 4, april: 4,
+  mei: 5, may: 5,
+  jun: 6, juni: 6, june: 6,
+  jul: 7, juli: 7, july: 7,
+  agu: 8, agt: 8, agustus: 8, aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  okt: 10, oktober: 10, oct: 10, october: 10,
+  nov: 11, nop: 11, november: 11,
+  des: 12, desember: 12, dec: 12, december: 12,
+};
+
+function normalizeTwoDigitYear(yrStr) {
+  const s = String(yrStr || '').trim();
+  if (s.length === 4) return s;
+  if (s.length === 2) {
+    const n = parseInt(s, 10);
+    if (!Number.isNaN(n)) return String(n >= 70 ? 1900 + n : 2000 + n);
+  }
+  return '';
+}
+
+function buildDateInfo(yr, mo, dy) {
+  const yNum = parseInt(yr, 10);
+  if (!yNum || mo < 1 || mo > 12 || dy < 1 || dy > 31) {
+    return { year: '', monthNum: 0, monthName: '', ts: 0 };
+  }
+  return {
+    year: String(yNum),
+    monthNum: mo,
+    monthName: BULAN_NAMES_ID[mo] || '',
+    ts: new Date(yNum, mo - 1, dy).getTime(),
+  };
+}
+
+/**
+ * Deteksi otomatis apakah kumpulan data CSV menggunakan format DD/MM/YYYY (DMY)
+ * atau MM/DD/YYYY (MDY) berdasarkan nilai angka > 12 pada posisi pertama vs kedua.
+ */
+export function detectDateOrder(rowsIterable) {
+  let dmyVotes = 0;
+  let mdyVotes = 0;
+  if (!rowsIterable) return 'DMY';
+
+  for (const row of rowsIterable) {
+    const s = String(row?.survey_date || '').trim();
+    if (!s) continue;
+    // Cek pola angka/angka/tahun (baik 2 digit maupun 4 digit)
+    const m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s|T|$)/);
+    if (!m) continue;
+    const first = parseInt(m[1], 10);
+    const second = parseInt(m[2], 10);
+    if (first > 12 && second >= 1 && second <= 12) dmyVotes++;
+    else if (second > 12 && first >= 1 && first <= 12) mdyVotes++;
+  }
+
+  return mdyVotes > dmyVotes ? 'MDY' : 'DMY';
+}
+
+export function parseSurveyDateInfo(dateStr, preferredOrder = 'DMY') {
   const s = String(dateStr || '').trim();
   if (!s) return { year: '', monthNum: 0, monthName: '', ts: 0 };
 
-  const m1 = s.match(/^(20\d{2})(\d{2})(\d{2})/);
+  // 1. Format YYYYMMDD (misal: 20251112)
+  const m1 = s.match(/^(20\d{2})(\d{2})(\d{2})(?:\D|$)/);
   if (m1) {
-    const yr = m1[1];
-    const mo = parseInt(m1[2], 10);
-    const dy = parseInt(m1[3], 10);
-    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: new Date(parseInt(yr, 10), mo - 1, dy).getTime() };
+    return buildDateInfo(m1[1], parseInt(m1[2], 10), parseInt(m1[3], 10));
   }
 
-  const m2 = s.match(/^(20\d{2})[-/](\d{1,2})[-/](\d{1,2})/);
+  // 2. Format ISO YYYY-MM-DD atau YYYY/MM/DD (misal: 2025-11-12 atau 2025-11-12 08:30:00)
+  const m2 = s.match(/^(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?:\s|T|$)/);
   if (m2) {
-    const yr = m2[1];
-    const mo = parseInt(m2[2], 10);
-    const dy = parseInt(m2[3], 10);
-    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: new Date(parseInt(yr, 10), mo - 1, dy).getTime() };
+    let mo = parseInt(m2[2], 10);
+    let dy = parseInt(m2[3], 10);
+    if (mo > 12 && dy >= 1 && dy <= 12) {
+      const tmp = mo;
+      mo = dy;
+      dy = tmp;
+    }
+    return buildDateInfo(m2[1], mo, dy);
   }
 
-  const m3 = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](20\d{2})/);
+  // 3. Format nama bulan teks: "12 Nov 2025", "12-Nov-25", "12 Desember 2025"
+  const mTextDmy = s.match(/^(\d{1,2})[\s/-]+([a-zA-Z]+)[\s,/-]+(\d{2,4})(?:\s|T|$)/);
+  if (mTextDmy) {
+    const mo = MONTH_NAME_MAP[mTextDmy[2].toLowerCase()];
+    const yr = normalizeTwoDigitYear(mTextDmy[3]);
+    if (mo && yr) return buildDateInfo(yr, mo, parseInt(mTextDmy[1], 10));
+  }
+
+  // 4. Format nama bulan teks US: "Nov 12, 2025", "Dec 1 2025"
+  const mTextMdy = s.match(/^([a-zA-Z]+)[\s/-]+(\d{1,2})[\s,/-]+(\d{2,4})(?:\s|T|$)/);
+  if (mTextMdy) {
+    const mo = MONTH_NAME_MAP[mTextMdy[1].toLowerCase()];
+    const yr = normalizeTwoDigitYear(mTextMdy[3]);
+    if (mo && yr) return buildDateInfo(yr, mo, parseInt(mTextMdy[2], 10));
+  }
+
+  // 5. Format D/M/Y atau M/D/Y (termasuk tahun 2 digit seperti 12/11/25 maupun 4 digit 12/11/2025)
+  const m3 = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})(?:\s|T|$)/);
   if (m3) {
-    const dy = parseInt(m3[1], 10);
-    const mo = parseInt(m3[2], 10);
-    const yr = m3[3];
-    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: new Date(parseInt(yr, 10), mo - 1, dy).getTime() };
+    const first = parseInt(m3[1], 10);
+    const second = parseInt(m3[2], 10);
+    const yr = normalizeTwoDigitYear(m3[3]);
+    if (yr) {
+      let dy;
+      let mo;
+      if (first > 12 && second <= 12) {
+        dy = first;
+        mo = second;
+      } else if (second > 12 && first <= 12) {
+        mo = first;
+        dy = second;
+      } else if (preferredOrder === 'MDY') {
+        mo = first;
+        dy = second;
+      } else {
+        dy = first;
+        mo = second;
+      }
+      return buildDateInfo(yr, mo, dy);
+    }
   }
 
+  // 6. Fallback aman (hanya jika format benar-benar berbeda)
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    const yr = parsed.getFullYear().toString();
-    const mo = parsed.getMonth() + 1;
-    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: parsed.getTime() };
+    return buildDateInfo(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
   }
 
   return { year: '', monthNum: 0, monthName: '', ts: 0 };
@@ -226,9 +324,10 @@ export function extractAvailableDates(rowsMap) {
   const yearSet = new Set();
   const monthSet = new Set();
   const unitSet = new Set();
+  const dateOrder = detectDateOrder(rowsMap.values());
 
   rowsMap.forEach((row) => {
-    const info = parseSurveyDateInfo(row.survey_date);
+    const info = parseSurveyDateInfo(row.survey_date, dateOrder);
     if (info.year) yearSet.add(info.year);
     if (info.monthNum >= 1 && info.monthNum <= 12) monthSet.add(info.monthNum);
     if (row.unit_name) unitSet.add(row.unit_name);
@@ -238,6 +337,7 @@ export function extractAvailableDates(rowsMap) {
     years: Array.from(yearSet).sort((a, b) => b.localeCompare(a)),
     months: Array.from(monthSet).sort((a, b) => a - b),
     units: Array.from(unitSet).sort((a, b) => a.localeCompare(b)),
+    dateOrder,
   };
 }
 
@@ -294,6 +394,7 @@ export function computeTnpsAnalytics(rowsMap, filters, csList = []) {
   const unitKeyword = String(filters.unitKeyword || '').trim().toLowerCase();
   const unitFilter = String(filters.unitFilter || 'ALL');
   const oneYearAgoTs = Date.now() - 365 * 24 * 60 * 60 * 1000;
+  const dateOrder = detectDateOrder(rowsMap.values());
 
   let allP = 0;
   let allPa = 0;
@@ -311,7 +412,7 @@ export function computeTnpsAnalytics(rowsMap, filters, csList = []) {
     if (unitKeyword && !row.unit_name.toLowerCase().includes(unitKeyword)) return;
     if (filters.unitType !== 'ALL' && row.unit_type.toLowerCase() !== filters.unitType.toLowerCase()) return;
 
-    const dInfo = parseSurveyDateInfo(row.survey_date);
+    const dInfo = parseSurveyDateInfo(row.survey_date, dateOrder);
     if (filters.tahun === 'LAST_12M') {
       if (!dInfo.ts || dInfo.ts < oneYearAgoTs) return;
     } else if (filters.tahun !== 'ALL') {
@@ -411,7 +512,13 @@ export function computeTnpsAnalytics(rowsMap, filters, csList = []) {
       if (filters.groupScope === 'NON_PEOPLE') return r.kelompok_tnps === 'NON_PEOPLE';
       return true;
     })
-    .sort((a, b) => (b.survey_date || '').localeCompare(a.survey_date || ''));
+    .sort((a, b) => {
+      const tsDiff =
+        parseSurveyDateInfo(b.survey_date, dateOrder).ts -
+        parseSurveyDateInfo(a.survey_date, dateOrder).ts;
+      if (tsDiff !== 0) return tsDiff;
+      return (b.survey_date || '').localeCompare(a.survey_date || '');
+    });
 
   let activeP = 0;
   let activePa = 0;
