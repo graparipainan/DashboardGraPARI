@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Setoran — GraPARI Branch Padang</title>
+    <meta name="description" content="Pencatatan dan verifikasi setoran harian Tunai, QRIS, Transfer, dan EDC GraPARI Branch Padang." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body class="bg-slate-50 text-slate-900">
+    <div class="min-h-screen flex">
+      <div id="sidebar-root"></div>
+
+      <div class="flex-1 min-w-0 flex flex-col">
+        <div id="topbar-root"></div>
+
+        <main class="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          <!-- KPI Ringkasan Setoran -->
+          <section class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Total Setoran</div>
+              <div id="kpi-total" class="text-2xl font-extrabold tabular-nums text-slate-900 mt-1">Rp0</div>
+              <div id="kpi-count" class="text-[11px] text-slate-400 mt-0.5">0 transaksi</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Terverifikasi (Verified)</div>
+              <div id="kpi-verified" class="text-2xl font-extrabold tabular-nums text-emerald-600 mt-1">Rp0</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Menunggu Verifikasi (Pending)</div>
+              <div id="kpi-pending" class="text-2xl font-extrabold tabular-nums text-amber-600 mt-1">Rp0</div>
+            </div>
+          </section>
+
+          <!-- Form Catat Setoran -->
+          <section class="bg-white rounded-2xl border border-slate-200 p-5">
+            <h2 class="text-sm font-bold text-slate-900 mb-4">Catat Setoran Baru</h2>
+            <form id="setoran-form" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Tanggal</label>
+                <input id="input-tanggal" type="date" required class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Unit GraPARI</label>
+                <select id="input-unit" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm bg-white"></select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Petugas</label>
+                <select id="input-cs" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm bg-white"></select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Metode</label>
+                <select id="input-metode" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm bg-white">
+                  <option value="TUNAI">TUNAI</option>
+                  <option value="QRIS">QRIS</option>
+                  <option value="TRANSFER">TRANSFER</option>
+                  <option value="EDC">EDC</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Kategori Transaksi</label>
+                <input id="input-kategori" type="text" required value="Tagihan Halo & IndiHome" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Nominal (Rp)</label>
+                <input id="input-nominal" type="number" min="1" required placeholder="Contoh: 2500000" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">No. Referensi / Bukti</label>
+                <input id="input-ref" type="text" placeholder="Nomor slip / QRIS..." class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Catatan</label>
+                <input id="input-catatan" type="text" placeholder="Shift pagi / closing sore..." class="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" />
+              </div>
+              <div class="sm:col-span-2 lg:col-span-4 flex justify-end">
+                <button type="submit" class="px-5 py-2.5 rounded-lg bg-[#E60012] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer">
+                  Simpan Setoran
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Tabel Setoran -->
+          <section class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <h3 class="text-sm font-bold text-slate-900">Daftar Setoran Harian</h3>
+              <div class="flex items-center gap-2">
+                <select id="filter-status" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50">
+                  <option value="ALL">Semua Status</option>
+                  <option value="PENDING">PENDING</option>
+                  <option value="VERIFIED">VERIFIED</option>
+                </select>
+                <button id="export-csv-btn" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">
+                  Ekspor CSV
+                </button>
+              </div>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm text-left">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th class="px-4 py-3">Tanggal</th>
+                    <th class="px-4 py-3">Unit &amp; Petugas</th>
+                    <th class="px-4 py-3">Kategori &amp; Metode</th>
+                    <th class="px-4 py-3 text-right">Nominal</th>
+                    <th class="px-4 py-3">Catatan</th>
+                    <th class="px-4 py-3 text-center">Status</th>
+                    <th class="px-4 py-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody id="setoran-table-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <script type="module" src="./js/setoran.js"></script>
+  </body>
+</html>
