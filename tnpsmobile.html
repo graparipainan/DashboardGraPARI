@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>tNPS Mobile — GraPARI Branch Padang</title>
+    <meta name="description" content="Monitoring tNPS Mobile per GraPARI dan petugas CS di Branch Padang." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./css/style.css" />
+  </head>
+  <body class="bg-slate-50 text-slate-900">
+    <div class="min-h-screen flex">
+      <div id="sidebar-root"></div>
+
+      <div class="flex-1 min-w-0 flex flex-col">
+        <div id="topbar-root"></div>
+
+        <main class="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          <!-- Bar Aksi Upload & Ekspor -->
+          <section class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 class="text-sm font-bold text-slate-900">Data Transaksi tNPS Mobile</h2>
+              <p id="upload-status-text" class="text-xs text-slate-500 mt-0.5">Memuat data dari Firestore...</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="px-3.5 py-2 rounded-lg bg-[#E60012] hover:bg-red-700 text-white text-xs font-semibold cursor-pointer transition-colors">
+                Upload CSV tNPS
+                <input id="csv-file-input" type="file" accept=".csv" class="hidden" />
+              </label>
+              <button id="load-sample-btn" type="button" class="px-3.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer">
+                Data Contoh
+              </button>
+              <button id="export-csv-btn" type="button" class="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">
+                Ekspor CSV
+              </button>
+              <button id="sync-gas-btn" type="button" class="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">
+                Kirim ke GAS
+              </button>
+              <button id="refresh-data-btn" type="button" class="px-3 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold cursor-pointer">
+                Muat Ulang
+              </button>
+            </div>
+          </section>
+
+          <!-- Dual Hero KPI -->
+          <section class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-6">
+              <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">tNPS Mobile — All Category</div>
+              <div id="hero-all-score" class="text-4xl font-extrabold tabular-nums tracking-tight text-slate-900 mt-2">0.00%</div>
+              <p id="hero-all-meta" class="text-xs text-slate-500 mt-2">Total 0 responden</p>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-6">
+              <div class="text-xs font-semibold uppercase tracking-wider text-slate-500">tNPS Mobile — People &amp; Process</div>
+              <div id="hero-people-score" class="text-4xl font-extrabold tabular-nums tracking-tight text-slate-900 mt-2">0.00%</div>
+              <p id="hero-people-meta" class="text-xs text-slate-500 mt-2">Customer Service &amp; Pelayanan Pelanggan</p>
+            </div>
+          </section>
+
+          <!-- 4 Kartu Distribusi -->
+          <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Responden Aktif</div>
+              <div id="stat-total" class="text-2xl font-extrabold tabular-nums text-slate-900 mt-1">0</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">Sesuai filter aktif</div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Promotor (9–10)</div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <span id="stat-promotor" class="text-2xl font-extrabold tabular-nums text-emerald-600">0</span>
+                <span id="stat-promotor-pct" class="text-xs font-semibold text-emerald-600 tabular-nums">0.0%</span>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Passiver (7–8)</div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <span id="stat-passiver" class="text-2xl font-extrabold tabular-nums text-amber-600">0</span>
+                <span id="stat-passiver-pct" class="text-xs font-semibold text-amber-600 tabular-nums">0.0%</span>
+              </div>
+            </div>
+            <div class="bg-white rounded-xl border border-slate-200 p-4">
+              <div class="text-xs font-semibold text-slate-500">Detractor (1–6)</div>
+              <div class="flex items-baseline gap-2 mt-1">
+                <span id="stat-detractor" class="text-2xl font-extrabold tabular-nums text-rose-600">0</span>
+                <span id="stat-detractor-pct" class="text-xs font-semibold text-rose-600 tabular-nums">0.0%</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- Filter Bar -->
+          <section class="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
+            <select id="filter-tahun" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50">
+              <option value="ALL">Semua Tahun</option>
+            </select>
+            <select id="filter-bulan" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50">
+              <option value="ALL">Semua Bulan</option>
+            </select>
+            <select id="filter-unit-type" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50">
+              <option value="ALL">Semua Channel</option>
+              <option value="grapari">GraPARI</option>
+              <option value="MyGrapari">MyGraPARI</option>
+            </select>
+            <select id="filter-score-source" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50">
+              <option value="q1_ans">Skor: q1_ans</option>
+              <option value="q2_ans">Skor: q2_ans</option>
+              <option value="q3_ans">Skor: q3_ans</option>
+              <option value="q4_ans">Skor: q4_ans</option>
+              <option value="q5_ans">Skor: q5_ans</option>
+              <option value="avg">Rata-rata q1–q5</option>
+            </select>
+            <select id="filter-scope" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50">
+              <option value="ALL">Scope: Semua</option>
+              <option value="PEOPLE">People &amp; Process</option>
+              <option value="NON_PEOPLE">Non-People</option>
+            </select>
+            <select id="filter-kategori" class="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50">
+              <option value="ALL">Semua Nilai</option>
+              <option value="Promotor">Promotor</option>
+              <option value="Passiver">Passiver</option>
+              <option value="Detractor">Detractor</option>
+            </select>
+            <input id="filter-search" type="text" placeholder="Cari MSISDN / CS / komentar..." class="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800 bg-white col-span-2 sm:col-span-3 lg:col-span-1" />
+          </section>
+
+          <!-- Perbandingan per GraPARI -->
+          <section id="unit-comparison-section" class="hidden bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100">
+              <h3 class="text-sm font-bold text-slate-900">Perbandingan tNPS Mobile per GraPARI — Branch Padang</h3>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm text-left">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th class="px-4 py-3">Unit GraPARI</th>
+                    <th class="px-4 py-3 text-right">Responden</th>
+                    <th class="px-4 py-3 text-right">Promotor</th>
+                    <th class="px-4 py-3 text-right">Passiver</th>
+                    <th class="px-4 py-3 text-right">Detractor</th>
+                    <th class="px-4 py-3 text-right">tNPS All</th>
+                    <th class="px-4 py-3 text-right">tNPS People</th>
+                  </tr>
+                </thead>
+                <tbody id="unit-comparison-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Breakdown Kategori -->
+          <section class="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div class="px-5 py-4 border-b border-slate-100">
+              <h3 class="text-sm font-bold text-slate-900">Breakdown Kategori Komentar (q6_ans)</h3>
+            </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-sm text-left">
+                <thead class="bg-slate-50 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th class="px-4 py-3">Kategori</th>
+                    <th class="px-4 py-3 text-right">Total</th>
+                    <th class="px-4 py-3 text-right">Promotor</th>
+                    <th class="px-4 py-3 text-right">Passiver</th>
+                    <th class="px-4 py-3 text-right">Detractor</th>
+                    <th class="px-4 py-3 text-right">tNPS</th>
+                  </tr>
+                </thead>
+                <tbody id="category-breakdown-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- Rekap per Area LACCI -->
+          <section class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold text-slate-900">Rekap per Area LACCI / Petugas CS</h3>
+              <span id="lacci-count-badge" class="text-xs font-semibold text-slate-500">0 Petugas</span>
+            </div>
+            <div id="lacci-accordion-list" class="space-y-2.5"></div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <script type="module" src="./js/tnpsmobile.js"></script>
+  </body>
+</html>
