@@ -28,6 +28,7 @@ import {
   DEFAULT_GAS_EXEC_URL,
   getRowUniqueKey,
   normalizeRawRow,
+  parseSurveyDateInfo,
   sanitizeDocId,
 } from './engine.js';
 
@@ -35,12 +36,12 @@ export const BRANCH_ID = 'branch_padang';
 export const BOOTSTRAPPED_ADMIN_EMAILS = ['sepryandayon810@gmail.com', 'graparipainan@gmail.com'];
 
 const firebaseConfig = {
-  apiKey: 'AIzaSyAYGf91QSPQHJGEdZn_FRsjQPHiE5cG5BA',
-  authDomain: 'dashboardgrapari.firebaseapp.com',
-  projectId: 'dashboardgrapari',
-  storageBucket: 'dashboardgrapari.firebasestorage.app',
-  messagingSenderId: '935194978291',
-  appId: '1:935194978291:web:b996983ffe0a005ed15486',
+  apiKey: 'AIzaSyCtCHMx-VhVByryP9txu_1cNdgX9zojtDY',
+  authDomain: 'gen-lang-client-0367457370.firebaseapp.com',
+  projectId: 'gen-lang-client-0367457370',
+  storageBucket: 'gen-lang-client-0367457370.firebasestorage.app',
+  messagingSenderId: '1053866493569',
+  appId: '1:1053866493569:web:5add605cb153efa3ddaf80',
 };
 
 export let auth = null;
@@ -389,81 +390,390 @@ export async function deleteCsDirectoryEntry(docId) {
   }
 }
 
-export async function fetchTnpsCollection(collectionName, unitScope) {
-  const path = `branches/${BRANCH_ID}/${collectionName}`;
+// ============================================================================
+// IndexedDB Cache Lokal + Monthly Sharded Buckets untuk tNPS (Hemat 99% Kuota)
+// ============================================================================
+const IDB_NAME = `grapari_branch_padang_cache_${firebaseConfig.projectId}_v1`;
+const IDB_STORE = 'tnps_cache';
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 jam (0 Firestore read selama cache aktif)
+const MAX_BUCKET_ROWS = 2000;
+const MAX_BUCKET_BYTES = 620000; // Aman jauh di bawah batas 1 MiB Firestore & 750KB rules
+
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function measurePayloadSize(str) {
+  const byteLen = utf8Encoder ? utf8Encoder.encode(str).length : str.length * 2;
+  return Math.max(str.length, byteLen);
+}
+
+function openCacheDb() {
+  return new Promise((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null);
+      return;
+    }
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const idb = req.result;
+        if (!idb.objectStoreNames.contains(IDB_STORE)) {
+          idb.createObjectStore(IDB_STORE, { keyPath: 'key' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readLocalTnpsCache(cacheKey) {
+  const idb = await openCacheDb();
+  if (!idb) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(cacheKey);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeLocalTnpsCache(cacheKey, payload) {
+  const idb = await openCacheDb();
+  if (!idb) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put({ key: cacheKey, ...payload });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function clearLocalTnpsCache(collectionName = '') {
+  const idb = await openCacheDb();
+  if (!idb) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = idb.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = req.result || [];
+        keys.forEach((k) => {
+          if (!collectionName || String(k).startsWith(`${collectionName}::`)) {
+            store.delete(k);
+          }
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function packTnpsRow(r) {
+  return [
+    r.id_trx || '',
+    r.msisdn || '',
+    r.survey_date || '',
+    r.unit_name || '',
+    r.unit_type || '',
+    r.area_lacci || 'TANPA_LACCI',
+    r.service || '',
+    r.category || '',
+    r.sub_category || '',
+    String(r.q1_ans ?? ''),
+    String(r.q2_ans ?? ''),
+    String(r.q3_ans ?? ''),
+    String(r.q4_ans ?? ''),
+    String(r.q5_ans ?? ''),
+    r.q6_ans || '',
+  ];
+}
+
+function unpackTnpsRow(tuple) {
+  if (!Array.isArray(tuple)) return normalizeRawRow(tuple);
+  return {
+    id_trx: String(tuple[0] ?? ''),
+    msisdn: String(tuple[1] ?? ''),
+    survey_date: String(tuple[2] ?? ''),
+    unit_name: String(tuple[3] ?? '') || 'GraPARI Padang',
+    unit_type: String(tuple[4] ?? ''),
+    area_lacci: String(tuple[5] ?? '') || 'TANPA_LACCI',
+    service: String(tuple[6] ?? ''),
+    category: String(tuple[7] ?? ''),
+    sub_category: String(tuple[8] ?? ''),
+    q1_ans: String(tuple[9] ?? ''),
+    q2_ans: String(tuple[10] ?? ''),
+    q3_ans: String(tuple[11] ?? ''),
+    q4_ans: String(tuple[12] ?? ''),
+    q5_ans: String(tuple[13] ?? ''),
+    q6_ans: String(tuple[14] ?? ''),
+  };
+}
+
+function getBucketMonthInfo(surveyDate) {
+  const info = parseSurveyDateInfo(surveyDate);
+  if (info.year && info.monthNum >= 1 && info.monthNum <= 12) {
+    const yearKey = String(info.year).slice(0, 4);
+    const monthKey = `${yearKey}${String(info.monthNum).padStart(2, '0')}`;
+    if (/^[0-9]{6}$/.test(monthKey)) {
+      return { yearKey, monthKey };
+    }
+  }
+  return { yearKey: '0000', monthKey: '000000' };
+}
+
+function splitRowsIntoBucketChunks(rows) {
+  const chunks = [];
+  let currentTuples = [];
+  let currentBytes = 2; // "[]"
+
+  for (const row of rows) {
+    const tuple = packTnpsRow(row);
+    const tupleBytes = measurePayloadSize(JSON.stringify(tuple)) + 1;
+
+    if (
+      currentTuples.length > 0 &&
+      (currentTuples.length >= MAX_BUCKET_ROWS || currentBytes + tupleBytes > MAX_BUCKET_BYTES)
+    ) {
+      chunks.push(currentTuples);
+      currentTuples = [];
+      currentBytes = 2;
+    }
+
+    currentTuples.push(tuple);
+    currentBytes += tupleBytes;
+  }
+
+  if (currentTuples.length > 0) {
+    chunks.push(currentTuples);
+  }
+  return chunks;
+}
+
+export async function fetchTnpsCollection(collectionName, unitScope, options = {}) {
+  const { forceRefresh = false } = options || {};
+  const bucketCol = `${collectionName}_buckets`;
+  const path = `branches/${BRANCH_ID}/${bucketCol}`;
+  const cacheKey = `${collectionName}::${unitScope || 'ALL'}`;
+
+  // 1. Cek cache IndexedDB terlebih dahulu (0 Firestore read!)
+  if (!forceRefresh) {
+    const cached = await readLocalTnpsCache(cacheKey);
+    if (cached && Array.isArray(cached.tuples) && Date.now() - Number(cached.savedAt || 0) < CACHE_TTL_MS) {
+      const map = new Map();
+      cached.tuples.forEach((tuple) => {
+        const row = unpackTnpsRow(tuple);
+        const key = getRowUniqueKey(row);
+        if (key) map.set(key, row);
+      });
+      map._meta = {
+        fromCache: true,
+        savedAt: cached.savedAt,
+        bucketCount: cached.bucketCount || 0,
+        readOps: 0,
+      };
+      return map;
+    }
+  }
+
+  // 2. Ambil dokumen bulanan (1 dokumen = 1 unit per bulan) dari Firestore
   try {
     const constraints = unitScope
-      ? [where('branchId', '==', BRANCH_ID), where('unit_name', '==', unitScope), limit(2500)]
-      : [where('branchId', '==', BRANCH_ID), limit(2500)];
-    const q = query(collection(db, 'branches', BRANCH_ID, collectionName), ...constraints);
+      ? [where('branchId', '==', BRANCH_ID), where('unit_name', '==', unitScope), limit(250)]
+      : [where('branchId', '==', BRANCH_ID), limit(250)];
+    const q = query(collection(db, 'branches', BRANCH_ID, bucketCol), ...constraints);
     const snap = await getDocs(q);
+
     const map = new Map();
+    const allTuples = [];
+
     snap.docs.forEach((d) => {
-      map.set(d.id, normalizeRawRow(d.data()));
+      const data = d.data();
+      if (!data || typeof data.rowsJson !== 'string') return;
+      try {
+        const parsed = JSON.parse(data.rowsJson);
+        if (!Array.isArray(parsed)) return;
+        parsed.forEach((item) => {
+          const row = unpackTnpsRow(item);
+          const key = getRowUniqueKey(row);
+          if (key && !map.has(key)) {
+            map.set(key, row);
+            allTuples.push(packTnpsRow(row));
+          }
+        });
+      } catch (parseErr) {
+        console.warn(`Gagal parse bucket ${d.id}:`, parseErr);
+      }
     });
+
+    const savedAt = Date.now();
+    await writeLocalTnpsCache(cacheKey, {
+      savedAt,
+      bucketCount: snap.size,
+      tuples: allTuples,
+    });
+
+    map._meta = {
+      fromCache: false,
+      savedAt,
+      bucketCount: snap.size,
+      readOps: snap.size,
+    };
     return map;
   } catch (error) {
     handleFirestoreError(error, 'list', path);
   }
 }
 
-export async function batchUploadTnpsRecords(collectionName, rows, uid, existingIds = null) {
-  if (!rows || rows.length === 0) return { uploaded: 0, skipped: 0 };
-  const path = `branches/${BRANCH_ID}/${collectionName}`;
-  const CHUNK_SIZE = 350;
+export async function batchUploadTnpsRecords(collectionName, rows, uid) {
+  if (!rows || rows.length === 0) return { uploaded: 0, skipped: 0, bucketsWritten: 0 };
+  const bucketCol = `${collectionName}_buckets`;
+  const path = `branches/${BRANCH_ID}/${bucketCol}`;
 
-  // Deduplikasi berdasarkan docId (id_trx) terhadap data yang sudah ada dan dalam CSV yang sama
-  const seen = new Set(existingIds ? Array.from(existingIds) : []);
-  const uniqueRows = [];
-  let skipped = 0;
+  // 1. Kelompokkan baris CSV yang masuk berdasarkan (unit_name, YYYYMM)
+  const grouped = new Map();
+  let duplicateInFile = 0;
 
   rows.forEach((rawRow) => {
     const clean = normalizeRawRow(rawRow);
-    const docId = getRowUniqueKey(clean);
-    if (!docId) return;
-    if (seen.has(docId)) {
-      skipped++;
-      return;
+    const rowKey = getRowUniqueKey(clean);
+    if (!rowKey) return;
+
+    const { yearKey, monthKey } = getBucketMonthInfo(clean.survey_date);
+    const groupKey = `${clean.unit_name}||${monthKey}`;
+
+    let group = grouped.get(groupKey);
+    if (!group) {
+      group = {
+        unitName: clean.unit_name,
+        yearKey,
+        monthKey,
+        incomingMap: new Map(),
+      };
+      grouped.set(groupKey, group);
     }
-    seen.add(docId);
-    uniqueRows.push({ docId, clean });
+
+    if (group.incomingMap.has(rowKey)) {
+      duplicateInFile++;
+    } else {
+      group.incomingMap.set(rowKey, clean);
+    }
   });
 
-  if (uniqueRows.length === 0) return { uploaded: 0, skipped };
+  if (grouped.size === 0) return { uploaded: 0, skipped: duplicateInFile, bucketsWritten: 0 };
 
-  let uploaded = 0;
+  let totalUploaded = 0;
+  let totalSkipped = duplicateInFile;
+  let bucketsWritten = 0;
+
   try {
-    for (let i = 0; i < uniqueRows.length; i += CHUNK_SIZE) {
-      const chunk = uniqueRows.slice(i, i + CHUNK_SIZE);
-      const batch = writeBatch(db);
-      chunk.forEach(({ docId, clean }) => {
-        const ref = doc(db, 'branches', BRANCH_ID, collectionName, docId);
-        batch.set(ref, {
-          branchId: BRANCH_ID,
-          id_trx: clean.id_trx,
-          msisdn: clean.msisdn,
-          survey_date: clean.survey_date,
-          unit_name: clean.unit_name,
-          unit_type: clean.unit_type,
-          area_lacci: clean.area_lacci,
-          service: clean.service,
-          category: clean.category,
-          sub_category: clean.sub_category,
-          q1_ans: String(clean.q1_ans),
-          q2_ans: String(clean.q2_ans),
-          q3_ans: String(clean.q3_ans),
-          q4_ans: String(clean.q4_ans),
-          q5_ans: String(clean.q5_ans),
-          q6_ans: clean.q6_ans,
-          uploadedBy: uid,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        uploaded++;
+    for (const group of grouped.values()) {
+      const unitSlug = sanitizeDocId(group.unitName).slice(0, 80);
+      const existingRowsMap = new Map();
+      const existingPartJson = new Map();
+
+      // 2. Cek dokumen bucket yang sudah ada untuk (unit_name, YYYYMM) ini saja (1 read per part)
+      for (let part = 1; part <= 50; part++) {
+        const bucketId = `${unitSlug}_${group.monthKey}_p${part}`;
+        const bucketRef = doc(db, 'branches', BRANCH_ID, bucketCol, bucketId);
+        const snap = await getDoc(bucketRef);
+        if (!snap.exists()) break;
+
+        const data = snap.data();
+        const rawJson = typeof data.rowsJson === 'string' ? data.rowsJson : '[]';
+        existingPartJson.set(bucketId, rawJson);
+
+        try {
+          const parsed = JSON.parse(rawJson);
+          if (Array.isArray(parsed)) {
+            parsed.forEach((item) => {
+              const r = unpackTnpsRow(item);
+              const k = getRowUniqueKey(r);
+              if (k) existingRowsMap.set(k, r);
+            });
+          }
+        } catch {
+          // Abaikan part rusak
+        }
+
+        // Jika part ini masih jauh dari penuh, tidak perlu baca part berikutnya (hemat read)
+        const count = Number(data.rowCount || 0);
+        if (count < MAX_BUCKET_ROWS - 200 && rawJson.length < MAX_BUCKET_BYTES - 80000) {
+          break;
+        }
+      }
+
+      // 3. Gabungkan data baru + deduplikasi berdasarkan id_trx
+      let groupAdded = 0;
+      group.incomingMap.forEach((clean, rowKey) => {
+        if (existingRowsMap.has(rowKey)) {
+          totalSkipped++;
+        } else {
+          existingRowsMap.set(rowKey, clean);
+          groupAdded++;
+          totalUploaded++;
+        }
       });
-      await batch.commit();
+
+      // Jika semua baris sudah ada di Firestore -> 0 write!
+      if (groupAdded === 0) continue;
+
+      // 4. Pecah ke part bucket yang aman (<620KB & <=2000 baris per dokumen)
+      const allMergedRows = Array.from(existingRowsMap.values());
+      const chunks = splitRowsIntoBucketChunks(allMergedRows);
+
+      for (let idx = 0; idx < chunks.length; idx++) {
+        const part = idx + 1;
+        const bucketId = `${unitSlug}_${group.monthKey}_p${part}`;
+        const bucketRef = doc(db, 'branches', BRANCH_ID, bucketCol, bucketId);
+        const rowsJson = JSON.stringify(chunks[idx]);
+
+        if (existingPartJson.has(bucketId)) {
+          // Jangan tulis ulang part lama yang isinya tidak berubah!
+          if (existingPartJson.get(bucketId) === rowsJson) continue;
+          await updateDoc(bucketRef, {
+            rowCount: chunks[idx].length,
+            rowsJson,
+            uploadedBy: uid,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(bucketRef, {
+            branchId: BRANCH_ID,
+            unit_name: group.unitName.slice(0, 120),
+            monthKey: group.monthKey,
+            yearKey: group.yearKey,
+            part,
+            rowCount: chunks[idx].length,
+            rowsJson,
+            uploadedBy: uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        bucketsWritten++;
+      }
     }
-    return { uploaded, skipped };
+
+    // 5. Invalidate cache lokal agar reload berikutnya memuat hasil terbaru
+    if (bucketsWritten > 0) {
+      await clearLocalTnpsCache(collectionName);
+    }
+
+    return { uploaded: totalUploaded, skipped: totalSkipped, bucketsWritten };
   } catch (error) {
     handleFirestoreError(error, 'write', path);
   }
