@@ -32,7 +32,7 @@ import {
 } from './engine.js';
 
 export const BRANCH_ID = 'branch_padang';
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'sepryandayon810@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAILS = ['sepryandayon810@gmail.com', 'graparipainan@gmail.com'];
 
 const firebaseConfig = {
   apiKey: 'AIzaSyAYGf91QSPQHJGEdZn_FRsjQPHiE5cG5BA',
@@ -106,8 +106,9 @@ export function onUserAuthChange(callback) {
 }
 
 export async function bootstrapUserSession(user, invitedUnit = '') {
+  const userEmail = String(user.email || '').toLowerCase();
   const isBootstrappedAdmin =
-    user.emailVerified && user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+    user.emailVerified && BOOTSTRAPPED_ADMIN_EMAILS.includes(userEmail);
 
   const branchRef = doc(db, 'branches', BRANCH_ID);
   const memberRef = doc(db, 'branches', BRANCH_ID, 'members', user.uid);
