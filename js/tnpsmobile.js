@@ -1,6 +1,7 @@
 import {
   batchUploadTnpsRecords,
   fetchTnpsCollection,
+  saveBranchSettings,
 } from './firebase.js';
 import {
   BULAN_NAMES_ID,
@@ -25,6 +26,9 @@ initPageShell('tnpsmobile', async (ctx) => {
   let lastAnalytics = null;
   const openLacciSet = new Set();
 
+  // State untuk preview & pilih GraPARI dari file CSV (khusus Branch Admin)
+  let pendingCsv = null; // { fileName, totalRows, unitBuckets: Map<unitName, { unitName, registered, rows: [] }>, selectedUnits: Set<string> }
+
   const filters = {
     unitFilter: ctx.getActiveUnitFilter(),
     unitKeyword: '',
@@ -40,8 +44,17 @@ initPageShell('tnpsmobile', async (ctx) => {
   const el = {
     dropZone: document.getElementById('drop-zone'),
     uploadZoneLabel: document.getElementById('upload-zone-label'),
-    uploadUnitTarget: document.getElementById('upload-unit-target'),
     csvInput: document.getElementById('csv-file-input'),
+    csvPreviewPanel: document.getElementById('csv-preview-panel'),
+    csvPreviewSummary: document.getElementById('csv-preview-summary'),
+    csvUnitSearch: document.getElementById('csv-unit-search'),
+    csvUnitChecklist: document.getElementById('csv-unit-checklist'),
+    csvSelectRegisteredBtn: document.getElementById('csv-select-registered-btn'),
+    csvSelectAllBtn: document.getElementById('csv-select-all-btn'),
+    csvClearAllBtn: document.getElementById('csv-clear-all-btn'),
+    csvAutoRegisterCheckbox: document.getElementById('csv-autoregister-units'),
+    csvCancelUploadBtn: document.getElementById('csv-cancel-upload-btn'),
+    csvConfirmUploadBtn: document.getElementById('csv-confirm-upload-btn'),
     sampleBtn: document.getElementById('load-sample-btn'),
     exportBtn: document.getElementById('export-csv-btn'),
     refreshBtn: document.getElementById('refresh-data-btn'),
@@ -79,37 +92,63 @@ initPageShell('tnpsmobile', async (ctx) => {
     uploadStatus: document.getElementById('upload-status-text'),
   };
 
-  function setupUploadUnitSelector() {
-    if (!el.uploadUnitTarget) return;
-    if (ctx.isAdmin) {
-      el.uploadUnitTarget.innerHTML = `
-        <option value="BRANCH_ALL">Semua GraPARI Branch Padang (${ctx.branch.unitList.length} unit)</option>
-        ${ctx.branch.unitList.map((u) => `<option value="${escHtml(u)}">${escHtml(u)}</option>`).join('')}
-      `;
-      el.uploadUnitTarget.value =
-        filters.unitFilter && filters.unitFilter !== 'ALL' ? filters.unitFilter : 'BRANCH_ALL';
-      el.uploadUnitTarget.disabled = false;
-    } else {
-      const unit = ctx.member.unitName || 'GraPARI Painan';
-      el.uploadUnitTarget.innerHTML = `<option value="${escHtml(unit)}">${escHtml(unit)} (Terkunci)</option>`;
-      el.uploadUnitTarget.value = unit;
-      el.uploadUnitTarget.disabled = true;
-    }
+  // Sinkronkan pilihan dropdown Filter Unit di topbar agar selalu memuat semua unit terdaftar + unit yang ada di Firestore
+  function syncTopbarUnitOptions() {
+    if (!ctx.isAdmin) return;
+    const topSelect = document.getElementById('topbar-unit-filter');
+    if (!topSelect) return;
+
+    const unitSet = new Set(ctx.branch.unitList || []);
+    rowsMap.forEach((row) => {
+      if (row.unit_name) unitSet.add(row.unit_name);
+    });
+    const sortedUnits = Array.from(unitSet).sort((a, b) => a.localeCompare(b));
+    const current = filters.unitFilter || 'ALL';
+
+    topSelect.innerHTML = `
+      <option value="ALL">Semua GraPARI (${sortedUnits.length} Unit)</option>
+      ${sortedUnits.map((u) => `<option value="${escHtml(u)}">${escHtml(u)}</option>`).join('')}
+    `;
+    topSelect.value = current === 'ALL' || sortedUnits.includes(current) ? current : 'ALL';
   }
 
-  async function loadData() {
-    if (el.uploadStatus) el.uploadStatus.textContent = 'Memuat data dari Firestore...';
+  function setAdminUnitFilter(unitValue) {
+    filters.unitFilter = unitValue;
+    const topSelect = document.getElementById('topbar-unit-filter');
+    if (topSelect) topSelect.value = unitValue;
     try {
-      rowsMap = await fetchTnpsCollection(COLLECTION, ctx.unitScope);
+      localStorage.setItem('grapari_admin_selected_unit_v1', unitValue);
+    } catch {
+      // Abaikan
+    }
+    renderAll();
+  }
+
+  async function loadData(forceRefresh = false) {
+    if (el.uploadStatus) {
+      el.uploadStatus.textContent = forceRefresh
+        ? 'Menyegarkan data terbaru dari Firestore...'
+        : 'Memuat data tNPS Mobile...';
+    }
+    try {
+      rowsMap = await fetchTnpsCollection(COLLECTION, ctx.unitScope, { forceRefresh });
+      syncTopbarUnitOptions();
       populateDateFilters();
       renderAll();
       if (el.uploadStatus) {
+        const meta = rowsMap._meta || {};
         const scopeLabel = ctx.isAdmin
           ? filters.unitFilter === 'ALL'
-            ? 'Semua GraPARI Branch Padang'
+            ? 'Semua GraPARI'
             : filters.unitFilter
           : ctx.member.unitName;
-        el.uploadStatus.textContent = `${rowsMap.size.toLocaleString('id-ID')} transaksi tersimpan di Firestore • Akses: ${scopeLabel}`;
+        const syncTime = meta.savedAt
+          ? new Date(meta.savedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+          : '';
+        const sourceNote = meta.fromCache
+          ? `Cache lokal (sinkron ${syncTime})`
+          : `${meta.bucketCount || 0} arsip bulanan Firestore`;
+        el.uploadStatus.textContent = `${rowsMap.size.toLocaleString('id-ID')} transaksi • ${sourceNote} • ${scopeLabel}`;
       }
     } catch (err) {
       if (el.uploadStatus) el.uploadStatus.textContent = 'Gagal memuat data dari Firestore.';
@@ -203,14 +242,14 @@ initPageShell('tnpsmobile', async (ctx) => {
     if (el.barPass) el.barPass.style.width = `${result.pctPassiver}%`;
     if (el.barDetr) el.barDetr.style.width = `${result.pctDetractor}%`;
 
-    // Tabel perbandingan per GraPARI (untuk Branch Admin saat melihat lintas unit)
+    // Tabel perbandingan per GraPARI (selalu muncul untuk Branch Admin; klik baris untuk fokus unit)
     if (el.unitComparisonSection && el.unitComparisonBody) {
       if (ctx.isAdmin && result.unitComparison.length > 0) {
         el.unitComparisonSection.classList.remove('hidden');
         el.unitComparisonBody.innerHTML = result.unitComparison
           .map(
             (u) => `
-          <tr class="border-t border-slate-100 hover:bg-slate-50/70">
+          <tr data-pick-unit="${escHtml(u.unitName)}" class="border-t border-slate-100 hover:bg-red-50/40 cursor-pointer transition-colors">
             <td class="px-4 py-3 font-semibold text-slate-900">${escHtml(u.unitName)}</td>
             <td class="px-4 py-3 text-right tabular-nums font-medium text-slate-700">${u.allTotal.toLocaleString('id-ID')}</td>
             <td class="px-4 py-3 text-right tabular-nums text-emerald-600 font-semibold">${u.allPromotor}</td>
@@ -227,7 +266,7 @@ initPageShell('tnpsmobile', async (ctx) => {
       }
     }
 
-    // Breakdown Kategori q6_ans (dengan highlight kuning untuk People + baris summary People & Grand Total)
+    // Breakdown Kategori q6_ans
     if (el.categoryBreakdownBody) {
       if (result.categoryBreakdown.length === 0) {
         el.categoryBreakdownBody.innerHTML = `<tr><td colspan="6" class="px-4 py-8 text-center text-sm text-slate-400">Belum ada data tNPS Mobile pada filter ini. Upload file CSV atau muat data contoh.</td></tr>`;
@@ -277,7 +316,7 @@ initPageShell('tnpsmobile', async (ctx) => {
       }
     }
 
-    // Rekap per Area LACCI / Petugas CS (card accordion bergaya GAS dengan Q1-Q5 & VoC)
+    // Rekap per Area LACCI / Petugas CS
     if (el.lacciCountBadge) {
       el.lacciCountBadge.textContent = `${result.lacciGroups.length} Area LACCI (${result.filteredRespondentCount.toLocaleString('id-ID')} responden)`;
     }
@@ -389,7 +428,82 @@ initPageShell('tnpsmobile', async (ctx) => {
     }
   }
 
-  // Handler upload CSV (click + drag & drop)
+  // Render daftar checkbox unit yang terdeteksi di CSV (khusus Branch Admin)
+  function renderCsvPreviewChecklist() {
+    if (!pendingCsv || !el.csvPreviewPanel || !el.csvUnitChecklist) return;
+    const query = String(el.csvUnitSearch?.value || '').trim().toLowerCase();
+
+    const allEntries = Array.from(pendingCsv.unitBuckets.values()).sort((a, b) => {
+      const selDiff = Number(pendingCsv.selectedUnits.has(b.unitName)) - Number(pendingCsv.selectedUnits.has(a.unitName));
+      if (selDiff !== 0) return selDiff;
+      if (a.registered !== b.registered) return a.registered ? -1 : 1;
+      return b.rows.length - a.rows.length || a.unitName.localeCompare(b.unitName);
+    });
+
+    const visibleEntries = query
+      ? allEntries.filter((u) => u.unitName.toLowerCase().includes(query))
+      : allEntries;
+
+    let selectedRowsCount = 0;
+    pendingCsv.selectedUnits.forEach((uName) => {
+      const bucket = pendingCsv.unitBuckets.get(uName);
+      if (bucket) selectedRowsCount += bucket.rows.length;
+    });
+
+    if (el.csvPreviewSummary) {
+      el.csvPreviewSummary.textContent = `${pendingCsv.fileName} • ${pendingCsv.totalRows.toLocaleString('id-ID')} baris dari ${allEntries.length.toLocaleString('id-ID')} GraPARI terdeteksi • Dipilih: ${pendingCsv.selectedUnits.size} GraPARI (${selectedRowsCount.toLocaleString('id-ID')} baris)`;
+    }
+
+    if (el.csvConfirmUploadBtn) {
+      el.csvConfirmUploadBtn.disabled = pendingCsv.selectedUnits.size === 0;
+      el.csvConfirmUploadBtn.textContent =
+        pendingCsv.selectedUnits.size > 0
+          ? `Simpan ${selectedRowsCount.toLocaleString('id-ID')} Baris (${pendingCsv.selectedUnits.size} GraPARI)`
+          : 'Pilih Minimal 1 GraPARI';
+    }
+
+    if (visibleEntries.length === 0) {
+      el.csvUnitChecklist.innerHTML = `<div class="col-span-full text-center text-xs text-slate-400 py-4">Tidak ada GraPARI di CSV yang cocok dengan "${escHtml(query)}".</div>`;
+      return;
+    }
+
+    el.csvUnitChecklist.innerHTML = visibleEntries
+      .slice(0, 150)
+      .map((u) => {
+        const checked = pendingCsv.selectedUnits.has(u.unitName);
+        return `
+          <label class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+            checked ? 'border-[#E60012] bg-red-50/50 text-slate-900' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+          }">
+            <span class="flex items-center gap-2 min-w-0">
+              <input type="checkbox" data-csv-unit="${escHtml(u.unitName)}" ${checked ? 'checked' : ''} class="rounded border-slate-300 accent-[#E60012] shrink-0" />
+              <span class="truncate font-semibold">${escHtml(u.unitName)}</span>
+            </span>
+            <span class="flex items-center gap-1.5 shrink-0">
+              ${
+                u.registered
+                  ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold">Terdaftar</span>'
+                  : ''
+              }
+              <span class="font-mono text-[11px] font-bold text-slate-500">${u.rows.length}</span>
+            </span>
+          </label>
+        `;
+      })
+      .join('');
+
+    if (visibleEntries.length > 150) {
+      el.csvUnitChecklist.innerHTML += `<div class="col-span-full text-center text-[11px] text-slate-500 py-1">Menampilkan 150 dari ${visibleEntries.length} GraPARI. Gunakan kotak pencarian di atas untuk menemukan GraPARI lain.</div>`;
+    }
+  }
+
+  function closeCsvPreview() {
+    pendingCsv = null;
+    if (el.csvPreviewPanel) el.csvPreviewPanel.classList.add('hidden');
+    if (el.csvUnitSearch) el.csvUnitSearch.value = '';
+  }
+
+  // Handler baca CSV (click + drag & drop)
   async function processCsvFile(file) {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith('.csv')) {
@@ -398,96 +512,257 @@ initPageShell('tnpsmobile', async (ctx) => {
     }
 
     if (el.uploadZoneLabel) {
-      el.uploadZoneLabel.textContent = `Memproses ${file.name}...`;
+      el.uploadZoneLabel.textContent = `Membaca ${file.name} secara lokal...`;
     }
 
     try {
-      showToast('Membaca & menyaring file CSV tNPS Mobile...', 'info');
       const rawRows = await parseCsvFile(file);
-      const validRows = [];
-      let skippedOtherUnit = 0;
+      if (!rawRows || rawRows.length === 0) {
+        if (el.uploadZoneLabel) el.uploadZoneLabel.textContent = 'File CSV kosong atau header tidak valid.';
+        showToast('File CSV tidak berisi data yang dapat dibaca.', 'warning');
+        return;
+      }
 
-      const selectedUploadTarget = el.uploadUnitTarget ? el.uploadUnitTarget.value : 'BRANCH_ALL';
+      // MEMBER BIASA: langsung saring ke unit GraPARI miliknya & unggah
+      if (!ctx.isAdmin) {
+        const validRows = [];
+        let skippedOtherUnit = 0;
+        const sampleUnitsInCsv = new Set();
 
-      rawRows.forEach((raw) => {
-        const clean = normalizeRawRow(raw);
-        if (!getRowUniqueKey(clean)) return;
-
-        if (!ctx.isAdmin) {
-          // Member biasa: wajib cocok dengan GraPARI miliknya
+        rawRows.forEach((raw) => {
+          const clean = normalizeRawRow(raw);
+          if (!getRowUniqueKey(clean)) return;
+          if (clean.unit_name && sampleUnitsInCsv.size < 5) sampleUnitsInCsv.add(clean.unit_name);
           if (!matchUnitName(clean.unit_name, ctx.member.unitName)) {
             skippedOtherUnit++;
             return;
           }
           clean.unit_name = ctx.member.unitName;
-        } else if (selectedUploadTarget && selectedUploadTarget !== 'BRANCH_ALL') {
-          // Branch Admin memilih 1 GraPARI spesifik saat upload
-          if (!matchUnitName(clean.unit_name, selectedUploadTarget)) {
-            skippedOtherUnit++;
-            return;
+          validRows.push(clean);
+        });
+
+        if (validRows.length === 0) {
+          const sampleList = Array.from(sampleUnitsInCsv).join(', ');
+          if (el.uploadZoneLabel) {
+            el.uploadZoneLabel.textContent = `Tidak ada baris untuk ${ctx.member.unitName} di ${file.name}`;
           }
-          clean.unit_name = selectedUploadTarget;
-        } else {
-          // Branch Admin mode Semua GraPARI Branch Padang: saring hanya unit Branch Padang
-          const canonical = findCanonicalUnitName(clean.unit_name, ctx.branch.unitList);
-          if (!canonical) {
-            skippedOtherUnit++;
-            return;
-          }
-          clean.unit_name = canonical;
+          showToast(
+            `Tidak ditemukan baris untuk ${ctx.member.unitName}. Contoh unit di CSV: ${sampleList || '-'}`,
+            'warning'
+          );
+          return;
         }
 
-        validRows.push(clean);
-      });
-
-      if (validRows.length === 0) {
-        const targetLabel = !ctx.isAdmin
-          ? ctx.member.unitName
-          : selectedUploadTarget === 'BRANCH_ALL'
-            ? 'daftar GraPARI Branch Padang'
-            : selectedUploadTarget;
         if (el.uploadZoneLabel) {
-          el.uploadZoneLabel.textContent = `Tidak ada baris untuk ${targetLabel} di ${file.name}`;
+          el.uploadZoneLabel.textContent = `Menyimpan ${validRows.length.toLocaleString('id-ID')} baris untuk ${ctx.member.unitName}...`;
         }
+        const { uploaded, skipped, bucketsWritten } = await batchUploadTnpsRecords(
+          COLLECTION,
+          validRows,
+          ctx.user.uid
+        );
+        await loadData(bucketsWritten > 0);
+        if (el.uploadZoneLabel) {
+          el.uploadZoneLabel.textContent = `${file.name} (+${uploaded.toLocaleString('id-ID')} baru, ${skipped.toLocaleString('id-ID')} duplikat dilewati)`;
+        }
+        const unitNote = skippedOtherUnit > 0 ? ` • ${skippedOtherUnit.toLocaleString('id-ID')} baris unit lain diabaikan` : '';
         showToast(
-          `Tidak ditemukan baris CSV yang cocok untuk ${targetLabel}. Periksa kolom unit_name di CSV.`,
-          'warning'
+          uploaded > 0
+            ? `Tersimpan +${uploaded.toLocaleString('id-ID')} data baru ke ${bucketsWritten} arsip bulanan (${skipped} duplikat${unitNote}).`
+            : `Semua ${skipped} baris sudah tersimpan sebelumnya${unitNote}.`,
+          uploaded > 0 ? 'success' : 'info'
         );
         return;
       }
 
-      if (el.uploadZoneLabel) {
-        el.uploadZoneLabel.textContent = `Menyimpan ${validRows.length.toLocaleString('id-ID')} baris ke Firestore...`;
+      // BRANCH ADMIN: scan semua GraPARI di CSV dulu (0 kuota Firestore) lalu tampilkan pemilih unit!
+      const unitBuckets = new Map();
+      let totalValidRows = 0;
+
+      rawRows.forEach((raw) => {
+        const clean = normalizeRawRow(raw);
+        if (!getRowUniqueKey(clean)) return;
+        totalValidRows++;
+
+        const canonical = findCanonicalUnitName(clean.unit_name, ctx.branch.unitList);
+        const finalUnitName = canonical || clean.unit_name;
+        const registered = Boolean(canonical);
+        clean.unit_name = finalUnitName;
+
+        let bucket = unitBuckets.get(finalUnitName);
+        if (!bucket) {
+          bucket = { unitName: finalUnitName, registered, rows: [] };
+          unitBuckets.set(finalUnitName, bucket);
+        }
+        bucket.rows.push(clean);
+      });
+
+      if (totalValidRows === 0) {
+        if (el.uploadZoneLabel) el.uploadZoneLabel.textContent = 'Tidak ada baris valid di file CSV.';
+        showToast('Tidak ada baris valid di file CSV (periksa kolom id_trx / msisdn / survey_date).', 'warning');
+        return;
       }
 
-      const { uploaded, skipped } = await batchUploadTnpsRecords(
-        COLLECTION,
-        validRows,
-        ctx.user.uid,
-        rowsMap.keys()
-      );
-      await loadData();
+      // Otomatis centang semua GraPARI yang terdaftar di Branch; jika file berisi <= 15 unit & belum ada yang cocok, centang semua
+      const selectedUnits = new Set();
+      unitBuckets.forEach((b) => {
+        if (b.registered) selectedUnits.add(b.unitName);
+      });
+      if (selectedUnits.size === 0 && unitBuckets.size <= 15) {
+        unitBuckets.forEach((b) => selectedUnits.add(b.unitName));
+      }
 
-      const summaryText = `${file.name} (+${uploaded.toLocaleString('id-ID')} baru, ${skipped.toLocaleString('id-ID')} duplikat dilewati)`;
-      if (el.uploadZoneLabel) el.uploadZoneLabel.textContent = summaryText;
+      pendingCsv = {
+        fileName: file.name,
+        totalRows: totalValidRows,
+        unitBuckets,
+        selectedUnits,
+      };
 
-      const unitNote =
-        skippedOtherUnit > 0 ? ` • ${skippedOtherUnit.toLocaleString('id-ID')} baris unit luar diabaikan` : '';
+      if (el.uploadZoneLabel) {
+        el.uploadZoneLabel.textContent = `${file.name} siap — pilih GraPARI di bawah lalu klik Simpan ke Firestore`;
+      }
+      if (el.csvPreviewPanel) el.csvPreviewPanel.classList.remove('hidden');
+      renderCsvPreviewChecklist();
       showToast(
-        uploaded > 0
-          ? `Berhasil menyimpan ${uploaded.toLocaleString('id-ID')} data baru (${skipped} duplikat dilewati${unitNote}).`
-          : `Semua ${skipped} baris sudah tersimpan sebelumnya di Firestore${unitNote}.`,
-        uploaded > 0 ? 'success' : 'info'
+        `Terbaca ${totalValidRows.toLocaleString('id-ID')} baris dari ${unitBuckets.size} GraPARI. Centang unit yang ingin disimpan.`,
+        'info'
       );
     } catch (err) {
       if (el.uploadZoneLabel) {
-        el.uploadZoneLabel.textContent = 'Upload gagal. Klik atau tarik file CSV untuk coba lagi.';
+        el.uploadZoneLabel.textContent = 'Gagal membaca CSV. Klik atau tarik file untuk coba lagi.';
       }
-      showToast(err?.message || 'Gagal mengunggah CSV tNPS Mobile.', 'error');
+      showToast(err?.message || 'Gagal membaca file CSV tNPS Mobile.', 'error');
     } finally {
       if (el.csvInput) el.csvInput.value = '';
     }
   }
+
+  // Konfirmasi simpan GraPARI terpilih dari CSV Preview ke Firestore (Monthly Buckets)
+  async function confirmAdminCsvUpload() {
+    if (!pendingCsv || pendingCsv.selectedUnits.size === 0) {
+      showToast('Pilih minimal 1 GraPARI dari daftar.', 'warning');
+      return;
+    }
+
+    const chosenUnits = Array.from(pendingCsv.selectedUnits);
+    const rowsToUpload = [];
+    chosenUnits.forEach((uName) => {
+      const bucket = pendingCsv.unitBuckets.get(uName);
+      if (bucket) rowsToUpload.push(...bucket.rows);
+    });
+
+    if (el.csvConfirmUploadBtn) {
+      el.csvConfirmUploadBtn.disabled = true;
+      el.csvConfirmUploadBtn.textContent = 'Menyimpan ke Firestore...';
+    }
+    if (el.uploadZoneLabel) {
+      el.uploadZoneLabel.textContent = `Menyimpan ${rowsToUpload.length.toLocaleString('id-ID')} baris (${chosenUnits.length} GraPARI) ke Firestore...`;
+    }
+
+    try {
+      // Otomatis daftarkan GraPARI baru ke daftar Unit Branch (maks 30 unit per aturan)
+      const autoRegister = el.csvAutoRegisterCheckbox?.checked;
+      if (autoRegister) {
+        const currentUnits = new Set(ctx.branch.unitList || []);
+        let addedAny = false;
+        chosenUnits.forEach((u) => {
+          if (!currentUnits.has(u) && currentUnits.size < 30) {
+            currentUnits.add(u);
+            addedAny = true;
+          }
+        });
+        if (addedAny) {
+          const nextUnits = Array.from(currentUnits);
+          await saveBranchSettings(ctx.branch.branchName, nextUnits, ctx.branch.gasUrl);
+          ctx.branch.unitList = nextUnits;
+        }
+      }
+
+      const { uploaded, skipped, bucketsWritten } = await batchUploadTnpsRecords(
+        COLLECTION,
+        rowsToUpload,
+        ctx.user.uid
+      );
+
+      const fileName = pendingCsv.fileName;
+      closeCsvPreview();
+
+      // Jika Admin baru mengunggah >1 GraPARI atau mengunggah unit selain filter aktif, tampilkan "Semua GraPARI" agar langsung terlihat semua
+      if (chosenUnits.length > 1 || (filters.unitFilter !== 'ALL' && !chosenUnits.includes(filters.unitFilter))) {
+        filters.unitFilter = 'ALL';
+        try {
+          localStorage.setItem('grapari_admin_selected_unit_v1', 'ALL');
+        } catch {
+          // Abaikan
+        }
+      }
+
+      await loadData(bucketsWritten > 0);
+
+      if (el.uploadZoneLabel) {
+        el.uploadZoneLabel.textContent = `${fileName} (+${uploaded.toLocaleString('id-ID')} baru dari ${chosenUnits.length} GraPARI, ${skipped.toLocaleString('id-ID')} duplikat dilewati)`;
+      }
+      showToast(
+        uploaded > 0
+          ? `Berhasil simpan +${uploaded.toLocaleString('id-ID')} baris (${chosenUnits.length} GraPARI) ke ${bucketsWritten} arsip bulanan Firestore!`
+          : `Semua ${skipped.toLocaleString('id-ID')} baris dari ${chosenUnits.length} GraPARI sudah ada di Firestore.`,
+        uploaded > 0 ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast(err?.message || 'Gagal menyimpan CSV ke Firestore.', 'error');
+      renderCsvPreviewChecklist();
+    }
+  }
+
+  // Event listeners CSV Preview Panel
+  el.csvUnitSearch?.addEventListener('input', renderCsvPreviewChecklist);
+  el.csvUnitChecklist?.addEventListener('change', (e) => {
+    const cb = e.target.closest('input[data-csv-unit]');
+    if (!cb || !pendingCsv) return;
+    const uName = cb.dataset.csvUnit;
+    if (cb.checked) pendingCsv.selectedUnits.add(uName);
+    else pendingCsv.selectedUnits.delete(uName);
+    renderCsvPreviewChecklist();
+  });
+  el.csvSelectRegisteredBtn?.addEventListener('click', () => {
+    if (!pendingCsv) return;
+    pendingCsv.selectedUnits.clear();
+    pendingCsv.unitBuckets.forEach((b) => {
+      if (b.registered) pendingCsv.selectedUnits.add(b.unitName);
+    });
+    renderCsvPreviewChecklist();
+  });
+  el.csvSelectAllBtn?.addEventListener('click', () => {
+    if (!pendingCsv) return;
+    const query = String(el.csvUnitSearch?.value || '').trim().toLowerCase();
+    pendingCsv.unitBuckets.forEach((b) => {
+      if (!query || b.unitName.toLowerCase().includes(query)) {
+        pendingCsv.selectedUnits.add(b.unitName);
+      }
+    });
+    renderCsvPreviewChecklist();
+  });
+  el.csvClearAllBtn?.addEventListener('click', () => {
+    if (!pendingCsv) return;
+    pendingCsv.selectedUnits.clear();
+    renderCsvPreviewChecklist();
+  });
+  el.csvCancelUploadBtn?.addEventListener('click', () => {
+    closeCsvPreview();
+    if (el.uploadZoneLabel) el.uploadZoneLabel.textContent = 'Klik atau tarik file CSV tNPS Mobile ke sini';
+  });
+  el.csvConfirmUploadBtn?.addEventListener('click', confirmAdminCsvUpload);
+
+  // Klik baris di tabel Perbandingan per GraPARI -> fokus langsung ke unit tsb
+  el.unitComparisonBody?.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-pick-unit]');
+    if (!row || !ctx.isAdmin) return;
+    const unit = row.dataset.pickUnit;
+    const next = filters.unitFilter === unit ? 'ALL' : unit;
+    setAdminUnitFilter(next);
+    showToast(next === 'ALL' ? 'Menampilkan semua GraPARI.' : `Filter fokus ke ${next}.`, 'info');
+  });
 
   // Event listeners Drag & Drop + Input File
   el.dropZone?.addEventListener('click', () => el.csvInput?.click());
@@ -565,7 +840,7 @@ initPageShell('tnpsmobile', async (ctx) => {
     renderAll();
   });
 
-  // Muat data contoh (pakai deduplikasi existingIds juga agar aman diklik berulang)
+  // Muat data contoh
   el.sampleBtn?.addEventListener('click', async () => {
     const targetUnit = ctx.isAdmin
       ? filters.unitFilter === 'ALL'
@@ -574,13 +849,12 @@ initPageShell('tnpsmobile', async (ctx) => {
       : ctx.member.unitName;
     try {
       const sample = createSampleBranchMobileRows(targetUnit);
-      const { uploaded, skipped } = await batchUploadTnpsRecords(
+      const { uploaded, skipped, bucketsWritten } = await batchUploadTnpsRecords(
         COLLECTION,
         sample,
-        ctx.user.uid,
-        rowsMap.keys()
+        ctx.user.uid
       );
-      await loadData();
+      await loadData(bucketsWritten > 0);
       showToast(
         uploaded > 0
           ? `Data contoh tNPS Mobile untuk ${targetUnit} berhasil ditambahkan (+${uploaded} baru).`
@@ -592,7 +866,7 @@ initPageShell('tnpsmobile', async (ctx) => {
     }
   });
 
-  // Unduh CSV Terfilter (termasuk nama_cs_terminal)
+  // Unduh CSV Terfilter
   el.exportBtn?.addEventListener('click', () => {
     if (!lastAnalytics || lastAnalytics.processedRows.length === 0) {
       showToast('Belum ada data untuk diunduh.', 'warning');
@@ -626,16 +900,12 @@ initPageShell('tnpsmobile', async (ctx) => {
     showToast('File CSV terfilter berhasil diunduh.', 'success');
   });
 
-  el.refreshBtn?.addEventListener('click', loadData);
+  el.refreshBtn?.addEventListener('click', () => loadData(true));
 
   ctx.onUnitFilterChange((newUnit) => {
     filters.unitFilter = newUnit;
-    if (ctx.isAdmin && el.uploadUnitTarget) {
-      el.uploadUnitTarget.value = newUnit === 'ALL' ? 'BRANCH_ALL' : newUnit;
-    }
     renderAll();
   });
 
-  setupUploadUnitSelector();
   await loadData();
 });
