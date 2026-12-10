@@ -407,20 +407,36 @@ export async function fetchTnpsCollection(collectionName, unitScope) {
   }
 }
 
-export async function batchUploadTnpsRecords(collectionName, rows, uid) {
-  if (!rows || rows.length === 0) return { uploaded: 0 };
+export async function batchUploadTnpsRecords(collectionName, rows, uid, existingIds = null) {
+  if (!rows || rows.length === 0) return { uploaded: 0, skipped: 0 };
   const path = `branches/${BRANCH_ID}/${collectionName}`;
   const CHUNK_SIZE = 350;
-  let uploaded = 0;
 
+  // Deduplikasi berdasarkan docId (id_trx) terhadap data yang sudah ada dan dalam CSV yang sama
+  const seen = new Set(existingIds ? Array.from(existingIds) : []);
+  const uniqueRows = [];
+  let skipped = 0;
+
+  rows.forEach((rawRow) => {
+    const clean = normalizeRawRow(rawRow);
+    const docId = getRowUniqueKey(clean);
+    if (!docId) return;
+    if (seen.has(docId)) {
+      skipped++;
+      return;
+    }
+    seen.add(docId);
+    uniqueRows.push({ docId, clean });
+  });
+
+  if (uniqueRows.length === 0) return { uploaded: 0, skipped };
+
+  let uploaded = 0;
   try {
-    for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-      const chunk = rows.slice(i, i + CHUNK_SIZE);
+    for (let i = 0; i < uniqueRows.length; i += CHUNK_SIZE) {
+      const chunk = uniqueRows.slice(i, i + CHUNK_SIZE);
       const batch = writeBatch(db);
-      chunk.forEach((rawRow) => {
-        const clean = normalizeRawRow(rawRow);
-        const docId = getRowUniqueKey(clean);
-        if (!docId) return;
+      chunk.forEach(({ docId, clean }) => {
         const ref = doc(db, 'branches', BRANCH_ID, collectionName, docId);
         batch.set(ref, {
           branchId: BRANCH_ID,
@@ -447,7 +463,7 @@ export async function batchUploadTnpsRecords(collectionName, rows, uid) {
       });
       await batch.commit();
     }
-    return { uploaded };
+    return { uploaded, skipped };
   } catch (error) {
     handleFirestoreError(error, 'write', path);
   }
