@@ -1,5 +1,4 @@
-export const DEFAULT_GAS_EXEC_URL =
-  'https://script.google.com/macros/s/AKfycbz_DmLDo66qcm9rA_AoBbAgFU5dl9WyUKAFpXppy-VD7H9YOVUiVPz7bH4WFMykUC35Zw/exec';
+export const DEFAULT_GAS_EXEC_URL = '';
 
 export const DEFAULT_BRANCH_UNITS = [
   'GraPARI Padang',
