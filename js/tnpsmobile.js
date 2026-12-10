@@ -9,11 +9,12 @@ import {
   downloadCsv,
   escHtml,
   extractAvailableDates,
+  findCanonicalUnitName,
+  getLacciDisplayName,
   getRowUniqueKey,
   matchUnitName,
   normalizeRawRow,
   parseCsvFile,
-  syncToGasSheet,
 } from './engine.js';
 import { initPageShell, showToast } from './sidebar.js';
 
@@ -30,17 +31,19 @@ initPageShell('tnpsmobile', async (ctx) => {
     unitType: 'ALL',
     tahun: 'ALL',
     bulan: 'ALL',
-    scoreSource: 'q1_ans',
+    scoreSource: 'avg',
     groupScope: 'ALL',
     kategoriNilai: 'ALL',
     searchQuery: '',
   };
 
   const el = {
+    dropZone: document.getElementById('drop-zone'),
+    uploadZoneLabel: document.getElementById('upload-zone-label'),
+    uploadUnitTarget: document.getElementById('upload-unit-target'),
     csvInput: document.getElementById('csv-file-input'),
     sampleBtn: document.getElementById('load-sample-btn'),
     exportBtn: document.getElementById('export-csv-btn'),
-    gasSyncBtn: document.getElementById('sync-gas-btn'),
     refreshBtn: document.getElementById('refresh-data-btn'),
     tahunSelect: document.getElementById('filter-tahun'),
     bulanSelect: document.getElementById('filter-bulan'),
@@ -49,10 +52,15 @@ initPageShell('tnpsmobile', async (ctx) => {
     scopeSelect: document.getElementById('filter-scope'),
     kategoriSelect: document.getElementById('filter-kategori'),
     searchInput: document.getElementById('filter-search'),
+    cardHeroAll: document.getElementById('card-hero-all'),
+    cardHeroPeople: document.getElementById('card-hero-people'),
+    badgeHeroAll: document.getElementById('badge-hero-all'),
+    badgeHeroPeople: document.getElementById('badge-hero-people'),
     heroAllScore: document.getElementById('hero-all-score'),
     heroAllMeta: document.getElementById('hero-all-meta'),
     heroPeopleScore: document.getElementById('hero-people-score'),
     heroPeopleMeta: document.getElementById('hero-people-meta'),
+    statScopeLabel: document.getElementById('stat-scope-label'),
     statTotal: document.getElementById('stat-total'),
     statPromotor: document.getElementById('stat-promotor'),
     statPromotorPct: document.getElementById('stat-promotor-pct'),
@@ -60,6 +68,9 @@ initPageShell('tnpsmobile', async (ctx) => {
     statPassiverPct: document.getElementById('stat-passiver-pct'),
     statDetractor: document.getElementById('stat-detractor'),
     statDetractorPct: document.getElementById('stat-detractor-pct'),
+    barPromo: document.getElementById('bar-promo'),
+    barPass: document.getElementById('bar-pass'),
+    barDetr: document.getElementById('bar-detr'),
     unitComparisonSection: document.getElementById('unit-comparison-section'),
     unitComparisonBody: document.getElementById('unit-comparison-body'),
     categoryBreakdownBody: document.getElementById('category-breakdown-body'),
@@ -68,13 +79,41 @@ initPageShell('tnpsmobile', async (ctx) => {
     uploadStatus: document.getElementById('upload-status-text'),
   };
 
+  function setupUploadUnitSelector() {
+    if (!el.uploadUnitTarget) return;
+    if (ctx.isAdmin) {
+      el.uploadUnitTarget.innerHTML = `
+        <option value="BRANCH_ALL">Semua GraPARI Branch Padang (${ctx.branch.unitList.length} unit)</option>
+        ${ctx.branch.unitList.map((u) => `<option value="${escHtml(u)}">${escHtml(u)}</option>`).join('')}
+      `;
+      el.uploadUnitTarget.value =
+        filters.unitFilter && filters.unitFilter !== 'ALL' ? filters.unitFilter : 'BRANCH_ALL';
+      el.uploadUnitTarget.disabled = false;
+    } else {
+      const unit = ctx.member.unitName || 'GraPARI Painan';
+      el.uploadUnitTarget.innerHTML = `<option value="${escHtml(unit)}">${escHtml(unit)} (Terkunci)</option>`;
+      el.uploadUnitTarget.value = unit;
+      el.uploadUnitTarget.disabled = true;
+    }
+  }
+
   async function loadData() {
     if (el.uploadStatus) el.uploadStatus.textContent = 'Memuat data dari Firestore...';
-    rowsMap = await fetchTnpsCollection(COLLECTION, ctx.unitScope);
-    populateDateFilters();
-    renderAll();
-    if (el.uploadStatus) {
-      el.uploadStatus.textContent = `${rowsMap.size.toLocaleString('id-ID')} transaksi tersimpan di Firestore`;
+    try {
+      rowsMap = await fetchTnpsCollection(COLLECTION, ctx.unitScope);
+      populateDateFilters();
+      renderAll();
+      if (el.uploadStatus) {
+        const scopeLabel = ctx.isAdmin
+          ? filters.unitFilter === 'ALL'
+            ? 'Semua GraPARI Branch Padang'
+            : filters.unitFilter
+          : ctx.member.unitName;
+        el.uploadStatus.textContent = `${rowsMap.size.toLocaleString('id-ID')} transaksi tersimpan di Firestore • Akses: ${scopeLabel}`;
+      }
+    } catch (err) {
+      if (el.uploadStatus) el.uploadStatus.textContent = 'Gagal memuat data dari Firestore.';
+      showToast(err?.message || 'Gagal memuat data tNPS Mobile.', 'error');
     }
   }
 
@@ -84,7 +123,7 @@ initPageShell('tnpsmobile', async (ctx) => {
       const current = filters.tahun;
       el.tahunSelect.innerHTML = `
         <option value="ALL">Semua Tahun</option>
-        <option value="LAST_12M">12 Bulan Terakhir</option>
+        <option value="LAST_12M">1 Tahun Terakhir (12 Bulan)</option>
         ${avail.years.map((y) => `<option value="${escHtml(y)}">${escHtml(y)}</option>`).join('')}
       `;
       el.tahunSelect.value = avail.years.includes(current) || current === 'LAST_12M' ? current : 'ALL';
@@ -110,24 +149,46 @@ initPageShell('tnpsmobile', async (ctx) => {
     return 'text-rose-600';
   }
 
+  function syncHeroActiveState() {
+    const isAll = filters.groupScope === 'ALL';
+    const isPeople = filters.groupScope === 'PEOPLE';
+    if (el.cardHeroAll) {
+      el.cardHeroAll.classList.toggle('border-amber-400', isAll);
+      el.cardHeroAll.classList.toggle('border-transparent', !isAll);
+    }
+    if (el.cardHeroPeople) {
+      el.cardHeroPeople.classList.toggle('border-amber-400', isPeople);
+      el.cardHeroPeople.classList.toggle('border-transparent', !isPeople);
+    }
+    if (el.badgeHeroAll) el.badgeHeroAll.classList.toggle('hidden', !isAll);
+    if (el.badgeHeroPeople) el.badgeHeroPeople.classList.toggle('hidden', !isPeople);
+    if (el.scopeSelect && el.scopeSelect.value !== filters.groupScope) {
+      el.scopeSelect.value = filters.groupScope;
+    }
+  }
+
   function renderAll() {
+    syncHeroActiveState();
     const result = computeTnpsAnalytics(rowsMap, filters, ctx.branch.csList);
     lastAnalytics = result;
 
-    if (el.heroAllScore) {
-      el.heroAllScore.textContent = result.allStats.tnpsFormatted;
-      el.heroAllScore.className = `text-3xl sm:text-4xl font-extrabold tabular-nums tracking-tight ${tnpsColorClass(result.allStats.tnpsPercent)}`;
-    }
+    if (el.heroAllScore) el.heroAllScore.textContent = result.allStats.tnpsFormatted;
     if (el.heroAllMeta) {
-      el.heroAllMeta.textContent = `Total ${result.allStats.total.toLocaleString('id-ID')} responden • Promotor ${result.allStats.promotor} • Passiver ${result.allStats.passiver} • Detractor ${result.allStats.detractor}`;
+      el.heroAllMeta.textContent = `${result.allStats.total.toLocaleString('id-ID')} Responden (P: ${result.allStats.promotor} | Pa: ${result.allStats.passiver} | D: ${result.allStats.detractor})`;
     }
 
-    if (el.heroPeopleScore) {
-      el.heroPeopleScore.textContent = result.peopleStats.tnpsFormatted;
-      el.heroPeopleScore.className = `text-3xl sm:text-4xl font-extrabold tabular-nums tracking-tight ${tnpsColorClass(result.peopleStats.tnpsPercent)}`;
-    }
+    if (el.heroPeopleScore) el.heroPeopleScore.textContent = result.peopleStats.tnpsFormatted;
     if (el.heroPeopleMeta) {
-      el.heroPeopleMeta.textContent = `Customer Service & Pelayanan Pelanggan • ${result.peopleStats.total.toLocaleString('id-ID')} responden`;
+      el.heroPeopleMeta.textContent = `${result.peopleStats.total.toLocaleString('id-ID')} Responden (Customer Service & Pelayanan Pelanggan)`;
+    }
+
+    if (el.statScopeLabel) {
+      el.statScopeLabel.textContent =
+        filters.groupScope === 'PEOPLE'
+          ? 'Responden (People)'
+          : filters.groupScope === 'NON_PEOPLE'
+            ? 'Responden (Non-People)'
+            : 'Responden (All)';
     }
 
     if (el.statTotal) el.statTotal.textContent = result.activeStats.total.toLocaleString('id-ID');
@@ -138,7 +199,11 @@ initPageShell('tnpsmobile', async (ctx) => {
     if (el.statDetractor) el.statDetractor.textContent = result.activeStats.detractor.toLocaleString('id-ID');
     if (el.statDetractorPct) el.statDetractorPct.textContent = `${result.pctDetractor}%`;
 
-    // Tabel perbandingan per GraPARI (tampil jika Admin atau >1 unit)
+    if (el.barPromo) el.barPromo.style.width = `${result.pctPromotor}%`;
+    if (el.barPass) el.barPass.style.width = `${result.pctPassiver}%`;
+    if (el.barDetr) el.barDetr.style.width = `${result.pctDetractor}%`;
+
+    // Tabel perbandingan per GraPARI (untuk Branch Admin saat melihat lintas unit)
     if (el.unitComparisonSection && el.unitComparisonBody) {
       if (ctx.isAdmin && result.unitComparison.length > 0) {
         el.unitComparisonSection.classList.remove('hidden');
@@ -162,105 +227,156 @@ initPageShell('tnpsmobile', async (ctx) => {
       }
     }
 
-    // Breakdown Kategori q6_ans
+    // Breakdown Kategori q6_ans (dengan highlight kuning untuk People + baris summary People & Grand Total)
     if (el.categoryBreakdownBody) {
       if (result.categoryBreakdown.length === 0) {
         el.categoryBreakdownBody.innerHTML = `<tr><td colspan="6" class="px-4 py-8 text-center text-sm text-slate-400">Belum ada data tNPS Mobile pada filter ini. Upload file CSV atau muat data contoh.</td></tr>`;
       } else {
-        el.categoryBreakdownBody.innerHTML = result.categoryBreakdown
+        const detailRowsHtml = result.categoryBreakdown
           .map(
             (c) => `
-          <tr class="border-t border-slate-100 hover:bg-slate-50/70">
-            <td class="px-4 py-2.5">
-              <div class="font-semibold text-slate-800">${escHtml(c.name)}</div>
-              <div class="text-[11px] text-slate-400">${c.isPeople ? 'People & Process' : 'Non-People'}</div>
+          <tr class="border-t border-slate-100 ${c.isPeople ? 'bg-amber-50/90 font-semibold' : 'hover:bg-slate-50/70'}">
+            <td class="px-4 py-2.5 text-slate-900">
+              <span>${escHtml(c.name)}</span>
+              ${
+                c.isPeople
+                  ? '<span class="ml-2 inline-block px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wider">People</span>'
+                  : ''
+              }
             </td>
-            <td class="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-700">${c.total}</td>
-            <td class="px-4 py-2.5 text-right tabular-nums text-emerald-600 font-medium">${c.p}</td>
-            <td class="px-4 py-2.5 text-right tabular-nums text-amber-600 font-medium">${c.pa}</td>
-            <td class="px-4 py-2.5 text-right tabular-nums text-rose-600 font-medium">${c.d}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums text-emerald-700">${c.p}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums text-amber-700">${c.pa}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums text-rose-700">${c.d}</td>
+            <td class="px-4 py-2.5 text-right tabular-nums font-semibold text-slate-800">${c.total}</td>
             <td class="px-4 py-2.5 text-right tabular-nums font-bold text-slate-900">${escHtml(c.tnpsFormatted)}</td>
           </tr>
         `
           )
           .join('');
+
+        const summaryRowsHtml = `
+          <tr class="border-t-2 border-emerald-200 bg-emerald-50 font-bold text-emerald-950">
+            <td class="px-4 py-3">People &amp; Process (CS + Pelayanan Pelanggan)</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.peopleStats.promotor}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.peopleStats.passiver}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.peopleStats.detractor}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.peopleStats.total}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${escHtml(result.peopleStats.tnpsFormatted)}</td>
+          </tr>
+          <tr class="border-t border-slate-300 bg-slate-100 font-extrabold text-slate-900">
+            <td class="px-4 py-3">Grand Total (All Category)</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.allStats.promotor}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.allStats.passiver}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.allStats.detractor}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${result.allStats.total}</td>
+            <td class="px-4 py-3 text-right tabular-nums">${escHtml(result.allStats.tnpsFormatted)}</td>
+          </tr>
+        `;
+
+        el.categoryBreakdownBody.innerHTML = detailRowsHtml + summaryRowsHtml;
       }
     }
 
-    // Rekap per Area LACCI / CS
+    // Rekap per Area LACCI / Petugas CS (card accordion bergaya GAS dengan Q1-Q5 & VoC)
     if (el.lacciCountBadge) {
-      el.lacciCountBadge.textContent = `${result.lacciGroups.length} Petugas/LACCI • ${result.filteredRespondentCount} responden`;
+      el.lacciCountBadge.textContent = `${result.lacciGroups.length} Area LACCI (${result.filteredRespondentCount.toLocaleString('id-ID')} responden)`;
     }
     if (el.lacciList) {
       if (result.lacciGroups.length === 0) {
-        el.lacciList.innerHTML = `<div class="p-8 text-center text-sm text-slate-400">Tidak ada responden yang cocok dengan filter pencarian.</div>`;
+        el.lacciList.innerHTML = `<div class="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-400">Tidak ada data responden yang cocok dengan filter aktif.</div>`;
       } else {
         el.lacciList.innerHTML = result.lacciGroups
           .map((g) => {
             const isOpen = openLacciSet.has(g.area_lacci);
+            const typesLabel = g.unitTypes.filter(Boolean).join(', ') || '-';
+            const unitsLabel = g.unitNames.filter(Boolean).join(', ');
             return `
-            <div class="border border-slate-200 rounded-xl overflow-hidden bg-white">
-              <button type="button" data-toggle-lacci="${escHtml(g.area_lacci)}" class="w-full px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50 text-left cursor-pointer">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="font-bold text-sm text-slate-900">${escHtml(g.displayName)}</span>
-                    <span class="font-mono text-xs text-slate-400">${escHtml(g.area_lacci)}</span>
+            <div class="border border-slate-200 rounded-xl overflow-hidden bg-white transition-shadow hover:shadow-sm">
+              <button type="button" data-toggle-lacci="${escHtml(g.area_lacci)}" class="w-full px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/80 text-left cursor-pointer">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs flex items-center justify-center shrink-0">
+                    CS
                   </div>
-                  <div class="text-xs text-slate-500 mt-0.5">${escHtml(g.unitNames.join(', '))}</div>
+                  <div class="min-w-0">
+                    <div class="font-bold text-sm text-slate-900 truncate">${escHtml(g.displayName)}</div>
+                    <div class="text-xs text-slate-500 mt-0.5 truncate">
+                      LACCI: <span class="font-mono font-semibold text-slate-700">${escHtml(g.area_lacci)}</span>
+                      &bull; Channel: ${escHtml(typesLabel)}
+                      ${unitsLabel ? `&bull; ${escHtml(unitsLabel)}` : ''}
+                    </div>
+                  </div>
                 </div>
-                <div class="flex items-center gap-4 text-xs tabular-nums">
-                  <span class="text-emerald-600 font-semibold">P: ${g.promotor}</span>
-                  <span class="text-amber-600 font-semibold">Pa: ${g.passiver}</span>
-                  <span class="text-rose-600 font-semibold">D: ${g.detractor}</span>
-                  <span class="font-bold text-slate-900 text-sm">${escHtml(g.tnpsFormatted)}</span>
-                  <span class="text-slate-400">${isOpen ? '▲' : '▼'}</span>
+                <div class="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                  <span class="px-2 py-1 rounded-md bg-slate-100 text-slate-700 font-bold">${g.total} Resp</span>
+                  <span class="px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 font-bold">P: ${g.promotor}</span>
+                  <span class="px-2 py-1 rounded-md bg-amber-50 text-amber-700 font-bold">Pa: ${g.passiver}</span>
+                  <span class="px-2 py-1 rounded-md bg-rose-50 text-rose-700 font-bold">D: ${g.detractor}</span>
+                  <span class="px-2.5 py-1 rounded-md bg-slate-900 text-white font-extrabold">tNPS ${escHtml(g.tnpsFormatted)}</span>
+                  <span class="text-slate-400 ml-1">${isOpen ? '▲' : '▼'}</span>
                 </div>
               </button>
               ${
                 isOpen
                   ? `
-                <div class="border-t border-slate-100 overflow-x-auto">
-                  <table class="w-full text-xs text-left">
-                    <thead class="bg-slate-50 text-slate-500 uppercase text-[11px]">
-                      <tr>
-                        <th class="px-4 py-2">Tanggal</th>
-                        <th class="px-4 py-2">MSISDN / Trx</th>
-                        <th class="px-4 py-2">Unit &amp; Layanan</th>
-                        <th class="px-4 py-2 text-center">Skor</th>
-                        <th class="px-4 py-2">Komentar (q6_ans)</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                      ${g.items
-                        .slice(0, 100)
-                        .map((item) => {
-                          const scoreTone =
-                            item.kategori_tnps === 'Promotor'
-                              ? 'text-emerald-700 bg-emerald-50'
-                              : item.kategori_tnps === 'Passiver'
-                                ? 'text-amber-700 bg-amber-50'
-                                : 'text-rose-700 bg-rose-50';
-                          return `
-                          <tr>
-                            <td class="px-4 py-2.5 whitespace-nowrap font-mono text-slate-600">${escHtml(item.survey_date)}</td>
-                            <td class="px-4 py-2.5 whitespace-nowrap">
-                              <div class="font-mono font-semibold text-slate-800">${escHtml(item.msisdn)}</div>
-                              <div class="font-mono text-[10px] text-slate-400">${escHtml(item.id_trx)}</div>
-                            </td>
-                            <td class="px-4 py-2.5">
-                              <div class="font-medium text-slate-800">${escHtml(item.service || item.category || '-')}</div>
-                              <div class="text-[11px] text-slate-400">${escHtml(item.unit_name)}</div>
-                            </td>
-                            <td class="px-4 py-2.5 text-center">
-                              <span class="inline-block px-2 py-0.5 rounded font-bold tabular-nums ${scoreTone}">${escHtml(item.skor_hitung)}</span>
-                            </td>
-                            <td class="px-4 py-2.5 text-slate-600 max-w-md">${escHtml(item.q6_ans || '-')}</td>
-                          </tr>
-                        `;
-                        })
-                        .join('')}
-                    </tbody>
-                  </table>
+                <div class="border-t border-slate-100 bg-slate-50/70 p-3 sm:p-4 space-y-2.5">
+                  ${g.items
+                    .slice(0, 120)
+                    .map((item) => {
+                      const scoreBadgeClass =
+                        item.kategori_tnps === 'Promotor'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : item.kategori_tnps === 'Passiver'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-rose-100 text-rose-800';
+                      const groupBadgeHtml =
+                        item.kelompok_tnps === 'PEOPLE'
+                          ? '<span class="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wider">PEOPLE</span>'
+                          : `<span class="px-2 py-0.5 rounded bg-slate-200 text-slate-700 text-[10px] font-bold">${escHtml(item.kategori_utama)}</span>`;
+                      return `
+                      <div class="bg-white border border-slate-200 rounded-xl p-3.5 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span class="font-mono font-bold text-sm text-slate-900">${escHtml(item.msisdn || '-')}</span>
+                            <span class="font-semibold text-slate-700">&bull; ${escHtml(getLacciDisplayName(item.area_lacci, ctx.branch.csList))}</span>
+                            <span class="text-slate-400">(${escHtml(item.unit_type || '-')})</span>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            ${groupBadgeHtml}
+                            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${scoreBadgeClass}">
+                              ${escHtml(item.kategori_tnps)} &bull; Skor ${escHtml(item.skor_hitung)}
+                            </span>
+                          </div>
+                        </div>
+                        <div class="text-xs text-slate-600 leading-relaxed">
+                          <span class="font-semibold text-slate-800">Tanggal:</span> <span class="font-mono">${escHtml(item.survey_date || '-')}</span>
+                          <span class="mx-1.5 text-slate-300">|</span>
+                          <span class="font-semibold text-slate-800">ID Trx:</span> <span class="font-mono">${escHtml(item.id_trx || '-')}</span>
+                          <span class="mx-1.5 text-slate-300">|</span>
+                          <span class="font-semibold text-slate-800">Unit:</span> ${escHtml(item.unit_name || '-')}
+                          <br />
+                          <span class="font-semibold text-slate-800">Layanan:</span> ${escHtml(item.service || '-')} — ${escHtml(item.sub_category || item.category || '-')}
+                        </div>
+                        <div class="flex flex-wrap gap-1.5">
+                          <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-600 font-mono">Q1: <strong class="text-slate-900">${escHtml(item.q1_ans || '-')}</strong></span>
+                          <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-600 font-mono">Q2: <strong class="text-slate-900">${escHtml(item.q2_ans || '-')}</strong></span>
+                          <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-600 font-mono">Q3: <strong class="text-slate-900">${escHtml(item.q3_ans || '-')}</strong></span>
+                          <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-600 font-mono">Q4: <strong class="text-slate-900">${escHtml(item.q4_ans || '-')}</strong></span>
+                          <span class="px-2 py-0.5 rounded bg-slate-100 text-[11px] text-slate-600 font-mono">Q5: <strong class="text-slate-900">${escHtml(item.q5_ans || '-')}</strong></span>
+                        </div>
+                        ${
+                          item.q6_ans
+                            ? `<div class="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs text-slate-700 italic">"${escHtml(item.q6_ans)}"</div>`
+                            : ''
+                        }
+                      </div>
+                    `;
+                    })
+                    .join('')}
+                  ${
+                    g.items.length > 120
+                      ? `<div class="text-center text-xs text-slate-500 pt-1">Menampilkan 120 dari ${g.items.length} responden. Gunakan filter atau Unduh CSV untuk melihat semua baris.</div>`
+                      : ''
+                  }
                 </div>
               `
                   : ''
@@ -272,6 +388,142 @@ initPageShell('tnpsmobile', async (ctx) => {
       }
     }
   }
+
+  // Handler upload CSV (click + drag & drop)
+  async function processCsvFile(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+      showToast('Harap pilih file berformat .csv', 'warning');
+      return;
+    }
+
+    if (el.uploadZoneLabel) {
+      el.uploadZoneLabel.textContent = `Memproses ${file.name}...`;
+    }
+
+    try {
+      showToast('Membaca & menyaring file CSV tNPS Mobile...', 'info');
+      const rawRows = await parseCsvFile(file);
+      const validRows = [];
+      let skippedOtherUnit = 0;
+
+      const selectedUploadTarget = el.uploadUnitTarget ? el.uploadUnitTarget.value : 'BRANCH_ALL';
+
+      rawRows.forEach((raw) => {
+        const clean = normalizeRawRow(raw);
+        if (!getRowUniqueKey(clean)) return;
+
+        if (!ctx.isAdmin) {
+          // Member biasa: wajib cocok dengan GraPARI miliknya
+          if (!matchUnitName(clean.unit_name, ctx.member.unitName)) {
+            skippedOtherUnit++;
+            return;
+          }
+          clean.unit_name = ctx.member.unitName;
+        } else if (selectedUploadTarget && selectedUploadTarget !== 'BRANCH_ALL') {
+          // Branch Admin memilih 1 GraPARI spesifik saat upload
+          if (!matchUnitName(clean.unit_name, selectedUploadTarget)) {
+            skippedOtherUnit++;
+            return;
+          }
+          clean.unit_name = selectedUploadTarget;
+        } else {
+          // Branch Admin mode Semua GraPARI Branch Padang: saring hanya unit Branch Padang
+          const canonical = findCanonicalUnitName(clean.unit_name, ctx.branch.unitList);
+          if (!canonical) {
+            skippedOtherUnit++;
+            return;
+          }
+          clean.unit_name = canonical;
+        }
+
+        validRows.push(clean);
+      });
+
+      if (validRows.length === 0) {
+        const targetLabel = !ctx.isAdmin
+          ? ctx.member.unitName
+          : selectedUploadTarget === 'BRANCH_ALL'
+            ? 'daftar GraPARI Branch Padang'
+            : selectedUploadTarget;
+        if (el.uploadZoneLabel) {
+          el.uploadZoneLabel.textContent = `Tidak ada baris untuk ${targetLabel} di ${file.name}`;
+        }
+        showToast(
+          `Tidak ditemukan baris CSV yang cocok untuk ${targetLabel}. Periksa kolom unit_name di CSV.`,
+          'warning'
+        );
+        return;
+      }
+
+      if (el.uploadZoneLabel) {
+        el.uploadZoneLabel.textContent = `Menyimpan ${validRows.length.toLocaleString('id-ID')} baris ke Firestore...`;
+      }
+
+      const { uploaded, skipped } = await batchUploadTnpsRecords(
+        COLLECTION,
+        validRows,
+        ctx.user.uid,
+        rowsMap.keys()
+      );
+      await loadData();
+
+      const summaryText = `${file.name} (+${uploaded.toLocaleString('id-ID')} baru, ${skipped.toLocaleString('id-ID')} duplikat dilewati)`;
+      if (el.uploadZoneLabel) el.uploadZoneLabel.textContent = summaryText;
+
+      const unitNote =
+        skippedOtherUnit > 0 ? ` • ${skippedOtherUnit.toLocaleString('id-ID')} baris unit luar diabaikan` : '';
+      showToast(
+        uploaded > 0
+          ? `Berhasil menyimpan ${uploaded.toLocaleString('id-ID')} data baru (${skipped} duplikat dilewati${unitNote}).`
+          : `Semua ${skipped} baris sudah tersimpan sebelumnya di Firestore${unitNote}.`,
+        uploaded > 0 ? 'success' : 'info'
+      );
+    } catch (err) {
+      if (el.uploadZoneLabel) {
+        el.uploadZoneLabel.textContent = 'Upload gagal. Klik atau tarik file CSV untuk coba lagi.';
+      }
+      showToast(err?.message || 'Gagal mengunggah CSV tNPS Mobile.', 'error');
+    } finally {
+      if (el.csvInput) el.csvInput.value = '';
+    }
+  }
+
+  // Event listeners Drag & Drop + Input File
+  el.dropZone?.addEventListener('click', () => el.csvInput?.click());
+  el.dropZone?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      el.csvInput?.click();
+    }
+  });
+  el.dropZone?.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    el.dropZone.classList.add('border-[#E60012]', 'bg-red-50/50');
+  });
+  el.dropZone?.addEventListener('dragleave', () => {
+    el.dropZone.classList.remove('border-[#E60012]', 'bg-red-50/50');
+  });
+  el.dropZone?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    el.dropZone.classList.remove('border-[#E60012]', 'bg-red-50/50');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) processCsvFile(file);
+  });
+  el.csvInput?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file) processCsvFile(file);
+  });
+
+  // Event listeners Dual Hero Cards
+  el.cardHeroAll?.addEventListener('click', () => {
+    filters.groupScope = 'ALL';
+    renderAll();
+  });
+  el.cardHeroPeople?.addEventListener('click', () => {
+    filters.groupScope = 'PEOPLE';
+    renderAll();
+  });
 
   // Event listeners filter
   el.tahunSelect?.addEventListener('change', (e) => {
@@ -313,53 +565,7 @@ initPageShell('tnpsmobile', async (ctx) => {
     renderAll();
   });
 
-  // Upload CSV
-  el.csvInput?.addEventListener('change', async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      showToast('Membaca file CSV tNPS Mobile...', 'info');
-      const rawRows = await parseCsvFile(file);
-      const validRows = [];
-      let skippedOtherUnit = 0;
-
-      rawRows.forEach((raw) => {
-        const clean = normalizeRawRow(raw);
-        if (!getRowUniqueKey(clean)) return;
-
-        // Jika bukan Admin, otomatis filter & kunci unit_name ke GraPARI user
-        if (!ctx.isAdmin) {
-          if (!matchUnitName(clean.unit_name, ctx.member.unitName)) {
-            skippedOtherUnit++;
-            return;
-          }
-          clean.unit_name = ctx.member.unitName;
-        }
-        validRows.push(clean);
-      });
-
-      if (validRows.length === 0) {
-        showToast(
-          ctx.isAdmin
-            ? 'Tidak ada baris valid di file CSV.'
-            : `Tidak ada baris CSV yang cocok untuk ${ctx.member.unitName}.`,
-          'warning'
-        );
-        return;
-      }
-
-      const { uploaded } = await batchUploadTnpsRecords(COLLECTION, validRows, ctx.user.uid);
-      await loadData();
-      const extraNote = skippedOtherUnit > 0 ? ` (${skippedOtherUnit} baris unit lain diabaikan)` : '';
-      showToast(`Berhasil mengunggah ${uploaded} transaksi tNPS Mobile ke Firestore${extraNote}.`, 'success');
-    } catch (err) {
-      showToast(err?.message || 'Gagal mengunggah CSV tNPS Mobile.', 'error');
-    } finally {
-      e.target.value = '';
-    }
-  });
-
-  // Muat data contoh
+  // Muat data contoh (pakai deduplikasi existingIds juga agar aman diklik berulang)
   el.sampleBtn?.addEventListener('click', async () => {
     const targetUnit = ctx.isAdmin
       ? filters.unitFilter === 'ALL'
@@ -368,45 +574,68 @@ initPageShell('tnpsmobile', async (ctx) => {
       : ctx.member.unitName;
     try {
       const sample = createSampleBranchMobileRows(targetUnit);
-      await batchUploadTnpsRecords(COLLECTION, sample, ctx.user.uid);
+      const { uploaded, skipped } = await batchUploadTnpsRecords(
+        COLLECTION,
+        sample,
+        ctx.user.uid,
+        rowsMap.keys()
+      );
       await loadData();
-      showToast(`Data contoh tNPS Mobile untuk ${targetUnit} berhasil ditambahkan.`, 'success');
+      showToast(
+        uploaded > 0
+          ? `Data contoh tNPS Mobile untuk ${targetUnit} berhasil ditambahkan (+${uploaded} baru).`
+          : `Data contoh untuk ${targetUnit} sudah ada di Firestore (${skipped} dilewati).`,
+        uploaded > 0 ? 'success' : 'info'
+      );
     } catch (err) {
       showToast(err?.message || 'Gagal memuat data contoh.', 'error');
     }
   });
 
-  // Ekspor CSV
+  // Unduh CSV Terfilter (termasuk nama_cs_terminal)
   el.exportBtn?.addEventListener('click', () => {
     if (!lastAnalytics || lastAnalytics.processedRows.length === 0) {
-      showToast('Belum ada data untuk diekspor.', 'warning');
+      showToast('Belum ada data untuk diunduh.', 'warning');
       return;
     }
-    downloadCsv(`tNPS_Mobile_${filters.unitFilter}.csv`, lastAnalytics.processedRows);
-    showToast('File CSV tNPS Mobile berhasil diunduh.', 'success');
-  });
-
-  // Sinkron GAS opsional
-  el.gasSyncBtn?.addEventListener('click', async () => {
-    if (!lastAnalytics || lastAnalytics.processedRows.length === 0) {
-      showToast('Belum ada data untuk dikirim ke Google Sheet.', 'warning');
-      return;
-    }
-    try {
-      showToast('Mengirim rekap ke Google Apps Script...', 'info');
-      await syncToGasSheet(ctx.branch.gasUrl, lastAnalytics.summaryPayload, lastAnalytics.processedRows);
-      showToast('Sinkronisasi ke Google Sheet GAS berhasil.', 'success');
-    } catch (err) {
-      showToast(err?.message || 'Gagal sinkronisasi ke GAS.', 'error');
-    }
+    const exportRows = lastAnalytics.processedRows.map((r) => ({
+      id_trx: r.id_trx,
+      msisdn: r.msisdn,
+      survey_date: r.survey_date,
+      unit_name: r.unit_name,
+      unit_type: r.unit_type,
+      area_lacci: r.area_lacci,
+      nama_cs_terminal: getLacciDisplayName(r.area_lacci, ctx.branch.csList),
+      service: r.service,
+      category: r.category,
+      sub_category: r.sub_category,
+      q1_ans: r.q1_ans,
+      q2_ans: r.q2_ans,
+      q3_ans: r.q3_ans,
+      q4_ans: r.q4_ans,
+      q5_ans: r.q5_ans,
+      skor_hitung: r.skor_hitung,
+      sumber_nilai: r.sumber_nilai,
+      kategori_tnps: r.kategori_tnps,
+      kategori_utama: r.kategori_utama,
+      kelompok_tnps: r.kelompok_tnps,
+      q6_ans: r.q6_ans,
+    }));
+    const safeUnit = String(filters.unitFilter || 'Branch_Padang').replace(/\s+/g, '_');
+    downloadCsv(`tNPS_Mobile_${safeUnit}.csv`, exportRows);
+    showToast('File CSV terfilter berhasil diunduh.', 'success');
   });
 
   el.refreshBtn?.addEventListener('click', loadData);
 
   ctx.onUnitFilterChange((newUnit) => {
     filters.unitFilter = newUnit;
+    if (ctx.isAdmin && el.uploadUnitTarget) {
+      el.uploadUnitTarget.value = newUnit === 'ALL' ? 'BRANCH_ALL' : newUnit;
+    }
     renderAll();
   });
 
+  setupUploadUnitSelector();
   await loadData();
 });
