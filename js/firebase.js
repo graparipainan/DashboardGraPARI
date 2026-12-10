@@ -1,11 +1,11 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js';
 import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   signOut,
-} from 'firebase/auth';
+} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
 import {
   collection,
   deleteDoc,
@@ -21,8 +21,7 @@ import {
   updateDoc,
   where,
   writeBatch,
-} from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+} from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
 import {
   DEFAULT_BRANCH_UNITS,
   DEFAULT_CS_LIST,
@@ -35,56 +34,77 @@ import {
 export const BRANCH_ID = 'branch_padang';
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'sepryandayon810@gmail.com';
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+const firebaseConfig = {
+  apiKey: 'AIzaSyAYGf91QSPQHJGEdZn_FRsjQPHiE5cG5BA',
+  authDomain: 'dashboardgrapari.firebaseapp.com',
+  projectId: 'dashboardgrapari',
+  storageBucket: 'dashboardgrapari.firebasestorage.app',
+  messagingSenderId: '935194978291',
+  appId: '1:935194978291:web:b996983ffe0a005ed15486',
+};
 
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export let auth = null;
+export let db = null;
+export let googleProvider = null;
+export let firebaseInitError = null;
 
-export async function testFirestoreConnection() {
-  try {
-    await getDocFromServer(doc(db, 'branches', BRANCH_ID));
-  } catch (error) {
+try {
+  const app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = getFirestore(app);
+  googleProvider = new GoogleAuthProvider();
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+  // Validasi koneksi ke Firestore saat boot
+  getDocFromServer(doc(db, 'branches', BRANCH_ID)).catch((error) => {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Firestore sedang offline atau konfigurasi Firebase belum sesuai.');
+      console.error('Please check your Firebase configuration.');
     }
-  }
+  });
+} catch (err) {
+  firebaseInitError = err instanceof Error ? err.message : String(err);
+  console.error('Firebase Init Error:', firebaseInitError);
 }
-
-testFirestoreConnection();
 
 export function handleFirestoreError(error, operationType, path) {
   const errInfo = {
     error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth?.currentUser?.uid || null,
+      email: auth?.currentUser?.email || null,
+      emailVerified: auth?.currentUser?.emailVerified ?? null,
+      isAnonymous: auth?.currentUser?.isAnonymous ?? null,
+      tenantId: auth?.currentUser?.tenantId || null,
+      providerInfo:
+        auth?.currentUser?.providerData?.map((p) => ({
+          providerId: p.providerId,
+          email: p.email,
+        })) || [],
+    },
     operationType,
     path,
-    uid: auth.currentUser?.uid || null,
-    email: auth.currentUser?.email || null,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(errInfo.error);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
 }
 
 export function signInWithGoogle() {
+  if (!auth || !googleProvider) {
+    return Promise.reject(new Error(firebaseInitError || 'Firebase belum terinisialisasi.'));
+  }
   return signInWithPopup(auth, googleProvider);
 }
 
 export function signOutUser() {
+  if (!auth) return Promise.resolve();
   return signOut(auth);
 }
 
 export function onUserAuthChange(callback) {
+  if (!auth) return () => {};
   return onAuthStateChanged(auth, callback);
 }
 
-/**
- * Bootstrap dokumen Branch Padang + profil Member per GraPARI.
- * - Admin (sepryandayon810@gmail.com atau role 'admin'): bisa melihat semua GraPARI.
- * - Member (akun per GraPARI): terkunci ke unitName masing-masing sesuai Firestore Rules.
- */
 export async function bootstrapUserSession(user, invitedUnit = '') {
   const isBootstrappedAdmin =
     user.emailVerified && user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
