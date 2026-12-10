@@ -79,6 +79,13 @@ export function matchUnitName(rowUnit, targetUnit) {
   return shortB.length >= 3 && a.includes(shortB);
 }
 
+export function findCanonicalUnitName(rowUnit, unitList = DEFAULT_BRANCH_UNITS) {
+  for (const unit of unitList) {
+    if (matchUnitName(rowUnit, unit)) return unit;
+  }
+  return null;
+}
+
 export function getRowUniqueKey(row) {
   const trxId = String(row?.id_trx || '').trim();
   if (trxId) return sanitizeDocId(trxId);
@@ -89,29 +96,35 @@ export function getRowUniqueKey(row) {
 }
 
 export function normalizeRawRow(row = {}) {
-  const areaClean = String(row.area_lacci ?? '')
+  const lowerMap = {};
+  Object.keys(row || {}).forEach((k) => {
+    lowerMap[String(k).trim().toLowerCase()] = row[k];
+  });
+  const pick = (key) => lowerMap[key] ?? '';
+
+  const areaClean = String(pick('area_lacci'))
     .replace(/\.0$/, '')
     .trim();
 
   return {
-    id_trx: String(row.id_trx ?? '').trim().slice(0, 128),
-    msisdn: String(row.msisdn ?? '')
+    id_trx: String(pick('id_trx')).trim().slice(0, 128),
+    msisdn: String(pick('msisdn'))
       .replace(/\.0$/, '')
       .trim()
       .slice(0, 32),
-    survey_date: String(row.survey_date ?? '').trim().slice(0, 32),
-    unit_name: String(row.unit_name ?? '').trim().slice(0, 120) || 'GraPARI Padang',
-    unit_type: String(row.unit_type ?? '').trim().slice(0, 40),
+    survey_date: String(pick('survey_date')).trim().slice(0, 32),
+    unit_name: String(pick('unit_name')).trim().slice(0, 120) || 'GraPARI Padang',
+    unit_type: String(pick('unit_type')).trim().slice(0, 40),
     area_lacci: (areaClean || 'TANPA_LACCI').slice(0, 64),
-    service: String(row.service ?? '').trim().slice(0, 120),
-    category: String(row.category ?? '').trim().slice(0, 120),
-    sub_category: String(row.sub_category ?? '').trim().slice(0, 160),
-    q1_ans: String(row.q1_ans ?? '').trim().slice(0, 10),
-    q2_ans: String(row.q2_ans ?? '').trim().slice(0, 10),
-    q3_ans: String(row.q3_ans ?? '').trim().slice(0, 10),
-    q4_ans: String(row.q4_ans ?? '').trim().slice(0, 10),
-    q5_ans: String(row.q5_ans ?? '').trim().slice(0, 10),
-    q6_ans: String(row.q6_ans ?? '').trim().slice(0, 1000),
+    service: String(pick('service')).trim().slice(0, 120),
+    category: String(pick('category')).trim().slice(0, 120),
+    sub_category: String(pick('sub_category')).trim().slice(0, 160),
+    q1_ans: String(pick('q1_ans')).trim().slice(0, 10),
+    q2_ans: String(pick('q2_ans')).trim().slice(0, 10),
+    q3_ans: String(pick('q3_ans')).trim().slice(0, 10),
+    q4_ans: String(pick('q4_ans')).trim().slice(0, 10),
+    q5_ans: String(pick('q5_ans')).trim().slice(0, 10),
+    q6_ans: String(pick('q6_ans')).trim().slice(0, 1000),
   };
 }
 
