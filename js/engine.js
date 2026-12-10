@@ -1,0 +1,651 @@
+import Papa from 'papaparse';
+
+export const DEFAULT_GAS_EXEC_URL =
+  'https://script.google.com/macros/s/AKfycbz_DmLDo66qcm9rA_AoBbAgFU5dl9WyUKAFpXppy-VD7H9YOVUiVPz7bH4WFMykUC35Zw/exec';
+
+export const DEFAULT_BRANCH_UNITS = [
+  'GraPARI Padang',
+  'GraPARI Painan',
+  'GraPARI Lubuk Alung',
+  'GraPARI Solok',
+  'GraPARI Sungai Rumbai',
+  'GraPARI Solok Selatan',
+  'GraPARI Kuranji',
+];
+
+export const BULAN_NAMES_ID = [
+  '',
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+export const DEFAULT_CS_LIST = [
+  { nik: '18011353', name: 'SEPRYANDA YON', role: 'CS_ACTIVE', unitName: 'GraPARI Painan' },
+  { nik: '24281602', name: 'MUHAMMAD ARI RAFLI', role: 'CS_ACTIVE', unitName: 'GraPARI Painan' },
+  { nik: '25286808', name: 'PUTRI RAHAYU', role: 'CS_ACTIVE', unitName: 'GraPARI Painan' },
+  { nik: '25288220', name: 'HAURA PUTRI AZIZI', role: 'CS_ACTIVE', unitName: 'GraPARI Painan' },
+  { nik: 'T0000284', name: 'GRAPARI EXPRESS PAINAN', role: 'MACHINE', unitName: 'GraPARI Painan' },
+];
+
+export function escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function todayISO() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function sanitizeDocId(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 120);
+  if (cleaned.length > 0) return cleaned;
+  return `doc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function formatRupiah(amount) {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    maximumFractionDigits: 0,
+  }).format(Number(amount) || 0);
+}
+
+export function matchUnitName(rowUnit, targetUnit) {
+  const a = String(rowUnit || '').trim().toLowerCase();
+  const b = String(targetUnit || '').trim().toLowerCase();
+  if (!b || b === 'all') return true;
+  if (!a) return false;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  const shortB = b.replace(/^grapari\s+/i, '').trim();
+  return shortB.length >= 3 && a.includes(shortB);
+}
+
+export function getRowUniqueKey(row) {
+  const trxId = String(row?.id_trx || '').trim();
+  if (trxId) return sanitizeDocId(trxId);
+  const msisdn = String(row?.msisdn || '').replace(/\.0$/, '').trim();
+  const surveyDate = String(row?.survey_date || '').trim();
+  if (!msisdn && !surveyDate) return '';
+  return sanitizeDocId(`${msisdn}_${surveyDate}`);
+}
+
+export function normalizeRawRow(row = {}) {
+  const areaClean = String(row.area_lacci ?? '')
+    .replace(/\.0$/, '')
+    .trim();
+
+  return {
+    id_trx: String(row.id_trx ?? '').trim().slice(0, 128),
+    msisdn: String(row.msisdn ?? '')
+      .replace(/\.0$/, '')
+      .trim()
+      .slice(0, 32),
+    survey_date: String(row.survey_date ?? '').trim().slice(0, 32),
+    unit_name: String(row.unit_name ?? '').trim().slice(0, 120) || 'GraPARI Padang',
+    unit_type: String(row.unit_type ?? '').trim().slice(0, 40),
+    area_lacci: (areaClean || 'TANPA_LACCI').slice(0, 64),
+    service: String(row.service ?? '').trim().slice(0, 120),
+    category: String(row.category ?? '').trim().slice(0, 120),
+    sub_category: String(row.sub_category ?? '').trim().slice(0, 160),
+    q1_ans: String(row.q1_ans ?? '').trim().slice(0, 10),
+    q2_ans: String(row.q2_ans ?? '').trim().slice(0, 10),
+    q3_ans: String(row.q3_ans ?? '').trim().slice(0, 10),
+    q4_ans: String(row.q4_ans ?? '').trim().slice(0, 10),
+    q5_ans: String(row.q5_ans ?? '').trim().slice(0, 10),
+    q6_ans: String(row.q6_ans ?? '').trim().slice(0, 1000),
+  };
+}
+
+export function getLacciDisplayName(code, csList = []) {
+  const clean = String(code || '')
+    .replace(/\.0$/, '')
+    .trim()
+    .toUpperCase();
+  if (!clean || clean === 'NULL') return 'TANPA_LACCI';
+
+  for (const cs of csList) {
+    const nikClean = String(cs.nik || '').trim().toUpperCase();
+    if (nikClean && (clean === nikClean || clean.includes(nikClean))) {
+      return cs.name;
+    }
+  }
+  return clean;
+}
+
+export function extractMainCategory(q6Str) {
+  const raw = String(q6Str || '').trim();
+  if (!raw) return 'Lainnya / Tanpa Kategori';
+  const parts = raw.split('~');
+  const mainCat = parts[0].trim();
+  return mainCat || 'Lainnya / Tanpa Kategori';
+}
+
+export function isPeopleCategory(mainCat) {
+  const norm = String(mainCat || '').trim().toLowerCase();
+  return norm === 'customer service' || norm === 'pelayanan pelanggan';
+}
+
+export function parseSurveyDateInfo(dateStr) {
+  const s = String(dateStr || '').trim();
+  if (!s) return { year: '', monthNum: 0, monthName: '', ts: 0 };
+
+  const m1 = s.match(/^(20\d{2})(\d{2})(\d{2})/);
+  if (m1) {
+    const yr = m1[1];
+    const mo = parseInt(m1[2], 10);
+    const dy = parseInt(m1[3], 10);
+    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: new Date(parseInt(yr, 10), mo - 1, dy).getTime() };
+  }
+
+  const m2 = s.match(/^(20\d{2})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (m2) {
+    const yr = m2[1];
+    const mo = parseInt(m2[2], 10);
+    const dy = parseInt(m2[3], 10);
+    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: new Date(parseInt(yr, 10), mo - 1, dy).getTime() };
+  }
+
+  const m3 = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](20\d{2})/);
+  if (m3) {
+    const dy = parseInt(m3[1], 10);
+    const mo = parseInt(m3[2], 10);
+    const yr = m3[3];
+    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: new Date(parseInt(yr, 10), mo - 1, dy).getTime() };
+  }
+
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    const yr = parsed.getFullYear().toString();
+    const mo = parsed.getMonth() + 1;
+    return { year: yr, monthNum: mo, monthName: BULAN_NAMES_ID[mo] || '', ts: parsed.getTime() };
+  }
+
+  return { year: '', monthNum: 0, monthName: '', ts: 0 };
+}
+
+export function extractAvailableDates(rowsMap) {
+  const yearSet = new Set();
+  const monthSet = new Set();
+  const unitSet = new Set();
+
+  rowsMap.forEach((row) => {
+    const info = parseSurveyDateInfo(row.survey_date);
+    if (info.year) yearSet.add(info.year);
+    if (info.monthNum >= 1 && info.monthNum <= 12) monthSet.add(info.monthNum);
+    if (row.unit_name) unitSet.add(row.unit_name);
+  });
+
+  return {
+    years: Array.from(yearSet).sort((a, b) => b.localeCompare(a)),
+    months: Array.from(monthSet).sort((a, b) => a - b),
+    units: Array.from(unitSet).sort((a, b) => a.localeCompare(b)),
+  };
+}
+
+export function classifyScore(score) {
+  if (score === null || Number.isNaN(score)) return null;
+  if (score >= 9) return 'Promotor';
+  if (score >= 7) return 'Passiver';
+  if (score >= 1) return 'Detractor';
+  return null;
+}
+
+export function getRowScore(row, source = 'q1_ans') {
+  const cols = ['q1_ans', 'q2_ans', 'q3_ans', 'q4_ans', 'q5_ans'];
+  if (source === 'avg') {
+    let sum = 0;
+    let count = 0;
+    cols.forEach((col) => {
+      const val = parseFloat(String(row[col]));
+      if (!Number.isNaN(val) && val >= 1 && val <= 10) {
+        sum += val;
+        count++;
+      }
+    });
+    return count > 0 ? +(sum / count).toFixed(2) : null;
+  }
+
+  const val = parseFloat(String(row[source]));
+  return !Number.isNaN(val) && val >= 1 && val <= 10 ? val : null;
+}
+
+export function calcTnpsNumber(p, d, total) {
+  if (total <= 0) return 0;
+  return +(((p - d) / total) * 100).toFixed(2);
+}
+
+export function calcTnpsString(p, d, total) {
+  if (total <= 0) return '0.00%';
+  return `${(((p - d) / total) * 100).toFixed(2)}%`;
+}
+
+function buildAggregate(p, pa, d) {
+  const total = p + pa + d;
+  return {
+    promotor: p,
+    passiver: pa,
+    detractor: d,
+    total,
+    tnpsPercent: calcTnpsNumber(p, d, total),
+    tnpsFormatted: calcTnpsString(p, d, total),
+  };
+}
+
+export function computeTnpsAnalytics(rowsMap, filters, csList = []) {
+  const unitKeyword = String(filters.unitKeyword || '').trim().toLowerCase();
+  const unitFilter = String(filters.unitFilter || 'ALL');
+  const oneYearAgoTs = Date.now() - 365 * 24 * 60 * 60 * 1000;
+
+  let allP = 0;
+  let allPa = 0;
+  let allD = 0;
+  let pplP = 0;
+  let pplPa = 0;
+  let pplD = 0;
+
+  const katMap = new Map();
+  const unitMap = new Map();
+  const baseRows = [];
+
+  rowsMap.forEach((row) => {
+    if (unitFilter !== 'ALL' && !matchUnitName(row.unit_name, unitFilter)) return;
+    if (unitKeyword && !row.unit_name.toLowerCase().includes(unitKeyword)) return;
+    if (filters.unitType !== 'ALL' && row.unit_type.toLowerCase() !== filters.unitType.toLowerCase()) return;
+
+    const dInfo = parseSurveyDateInfo(row.survey_date);
+    if (filters.tahun === 'LAST_12M') {
+      if (!dInfo.ts || dInfo.ts < oneYearAgoTs) return;
+    } else if (filters.tahun !== 'ALL') {
+      if (dInfo.year !== filters.tahun) return;
+    }
+
+    if (filters.bulan !== 'ALL') {
+      if (dInfo.monthNum !== parseInt(filters.bulan, 10)) return;
+    }
+
+    const score = getRowScore(row, filters.scoreSource);
+    const kategori = classifyScore(score);
+    if (!kategori || score === null) return;
+
+    const mainCat = extractMainCategory(row.q6_ans);
+    const isPeople = isPeopleCategory(mainCat);
+    const groupLabel = isPeople ? 'PEOPLE' : 'NON_PEOPLE';
+
+    if (kategori === 'Promotor') allP++;
+    else if (kategori === 'Passiver') allPa++;
+    else allD++;
+
+    if (isPeople) {
+      if (kategori === 'Promotor') pplP++;
+      else if (kategori === 'Passiver') pplPa++;
+      else pplD++;
+    }
+
+    const existingKat = katMap.get(mainCat) || { name: mainCat, isPeople, p: 0, pa: 0, d: 0 };
+    if (kategori === 'Promotor') existingKat.p++;
+    else if (kategori === 'Passiver') existingKat.pa++;
+    else existingKat.d++;
+    katMap.set(mainCat, existingKat);
+
+    const uKey = row.unit_name || 'Tanpa Unit';
+    const existingUnit = unitMap.get(uKey) || {
+      unitName: uKey,
+      allP: 0,
+      allPa: 0,
+      allD: 0,
+      pplP: 0,
+      pplPa: 0,
+      pplD: 0,
+    };
+    if (kategori === 'Promotor') existingUnit.allP++;
+    else if (kategori === 'Passiver') existingUnit.allPa++;
+    else existingUnit.allD++;
+    if (isPeople) {
+      if (kategori === 'Promotor') existingUnit.pplP++;
+      else if (kategori === 'Passiver') existingUnit.pplPa++;
+      else existingUnit.pplD++;
+    }
+    unitMap.set(uKey, existingUnit);
+
+    baseRows.push({
+      ...row,
+      skor_hitung: score,
+      sumber_nilai: filters.scoreSource,
+      kategori_tnps: kategori,
+      kategori_utama: mainCat,
+      kelompok_tnps: groupLabel,
+    });
+  });
+
+  const allStats = buildAggregate(allP, allPa, allD);
+  const peopleStats = buildAggregate(pplP, pplPa, pplD);
+
+  const categoryBreakdown = Array.from(katMap.values())
+    .sort((a, b) => (a.isPeople !== b.isPeople ? (a.isPeople ? -1 : 1) : a.name.localeCompare(b.name)))
+    .map((item) => {
+      const total = item.p + item.pa + item.d;
+      return { ...item, total, tnpsFormatted: calcTnpsString(item.p, item.d, total) };
+    });
+
+  const unitComparison = Array.from(unitMap.values())
+    .map((u) => {
+      const allTot = u.allP + u.allPa + u.allD;
+      const pplTot = u.pplP + u.pplPa + u.pplD;
+      return {
+        unitName: u.unitName,
+        allTotal: allTot,
+        allPromotor: u.allP,
+        allPassiver: u.allPa,
+        allDetractor: u.allD,
+        allTnps: calcTnpsString(u.allP, u.allD, allTot),
+        allTnpsNum: calcTnpsNumber(u.allP, u.allD, allTot),
+        peopleTotal: pplTot,
+        peopleTnps: calcTnpsString(u.pplP, u.pplD, pplTot),
+        peopleTnpsNum: calcTnpsNumber(u.pplP, u.pplD, pplTot),
+      };
+    })
+    .sort((a, b) => b.allTotal - a.allTotal);
+
+  const processedRows = baseRows
+    .filter((r) => {
+      if (filters.groupScope === 'PEOPLE') return r.kelompok_tnps === 'PEOPLE';
+      if (filters.groupScope === 'NON_PEOPLE') return r.kelompok_tnps === 'NON_PEOPLE';
+      return true;
+    })
+    .sort((a, b) => (b.survey_date || '').localeCompare(a.survey_date || ''));
+
+  let activeP = 0;
+  let activePa = 0;
+  let activeD = 0;
+  processedRows.forEach((r) => {
+    if (r.kategori_tnps === 'Promotor') activeP++;
+    else if (r.kategori_tnps === 'Passiver') activePa++;
+    else activeD++;
+  });
+
+  const activeStats = buildAggregate(activeP, activePa, activeD);
+  const pctPromotor = activeStats.total > 0 ? ((activeStats.promotor / activeStats.total) * 100).toFixed(1) : '0.0';
+  const pctPassiver = activeStats.total > 0 ? ((activeStats.passiver / activeStats.total) * 100).toFixed(1) : '0.0';
+  const pctDetractor = activeStats.total > 0 ? ((activeStats.detractor / activeStats.total) * 100).toFixed(1) : '0.0';
+
+  const searchNorm = String(filters.searchQuery || '').trim().toLowerCase();
+  const displayRows = processedRows.filter((r) => {
+    if (filters.kategoriNilai !== 'ALL' && r.kategori_tnps !== filters.kategoriNilai) return false;
+    if (searchNorm) {
+      const displayName = getLacciDisplayName(r.area_lacci, csList).toLowerCase();
+      const haystack = `${r.msisdn} ${r.id_trx} ${r.area_lacci} ${displayName} ${r.unit_name} ${r.service} ${r.sub_category} ${r.q6_ans}`.toLowerCase();
+      return haystack.includes(searchNorm);
+    }
+    return true;
+  });
+
+  const lacciMap = new Map();
+  displayRows.forEach((r) => {
+    const lacci = r.area_lacci || 'TANPA_LACCI';
+    let entry = lacciMap.get(lacci);
+    if (!entry) {
+      entry = {
+        area_lacci: lacci,
+        unitNamesSet: new Set(),
+        unitTypesSet: new Set(),
+        promotor: 0,
+        passiver: 0,
+        detractor: 0,
+        items: [],
+      };
+      lacciMap.set(lacci, entry);
+    }
+    if (r.unit_name) entry.unitNamesSet.add(r.unit_name);
+    if (r.unit_type) entry.unitTypesSet.add(r.unit_type);
+    if (r.kategori_tnps === 'Promotor') entry.promotor++;
+    else if (r.kategori_tnps === 'Passiver') entry.passiver++;
+    else entry.detractor++;
+    entry.items.push(r);
+  });
+
+  const lacciGroups = Array.from(lacciMap.values())
+    .sort((a, b) => b.items.length - a.items.length)
+    .map((g) => {
+      const total = g.items.length;
+      return {
+        area_lacci: g.area_lacci,
+        displayName: getLacciDisplayName(g.area_lacci, csList),
+        unitNames: Array.from(g.unitNamesSet),
+        unitTypes: Array.from(g.unitTypesSet),
+        promotor: g.promotor,
+        passiver: g.passiver,
+        detractor: g.detractor,
+        total,
+        tnpsFormatted: calcTnpsString(g.promotor, g.detractor, total),
+        items: g.items,
+      };
+    });
+
+  return {
+    allStats,
+    peopleStats,
+    activeStats,
+    pctPromotor,
+    pctPassiver,
+    pctDetractor,
+    categoryBreakdown,
+    unitComparison,
+    processedRows,
+    lacciGroups,
+    filteredRespondentCount: displayRows.length,
+    summaryPayload: {
+      unit: unitFilter === 'ALL' ? 'Branch Padang' : unitFilter,
+      scope: filters.groupScope,
+      sumberNilai: filters.scoreSource,
+      responden: activeStats.total,
+      promotor: activeStats.promotor,
+      passiver: activeStats.passiver,
+      detractor: activeStats.detractor,
+      tnpsPercent: activeStats.tnpsPercent,
+    },
+  };
+}
+
+export function parseCsvFile(file) {
+  return new Promise((resolve, reject) => {
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: (results) => resolve(results.data || []),
+      error: (err) => reject(err),
+    });
+  });
+}
+
+export function downloadCsv(filename, rows) {
+  const csv = Papa.unparse(rows);
+  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export async function syncToGasSheet(gasUrl, summaryPayload, processedRows) {
+  const url = String(gasUrl || '').trim();
+  if (!url) {
+    throw new Error('URL GAS belum diisi di halaman Pengaturan CS.');
+  }
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'saveTnpsData',
+      summary: summaryPayload,
+      rows: processedRows,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} saat menghubungi Google Apps Script.`);
+  }
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { success: true, message: 'Terkirim ke Google Sheet GAS.' };
+  }
+}
+
+export function createSampleBranchMobileRows(unitName = 'GraPARI Painan') {
+  const today = todayISO();
+  return [
+    {
+      id_trx: `MOB-${sanitizeDocId(unitName)}-01`,
+      msisdn: '628116610291',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'grapari',
+      area_lacci: '18011353',
+      service: 'Ganti Kartu 4G/5G',
+      category: 'SIM Card',
+      sub_category: 'Penggantian Kartu Hilang/Rusak',
+      q1_ans: '10',
+      q2_ans: '10',
+      q3_ans: '9',
+      q4_ans: '10',
+      q5_ans: '10',
+      q6_ans: 'Customer Service~Petugas ramah dan proses ganti kartu sangat cepat.',
+    },
+    {
+      id_trx: `MOB-${sanitizeDocId(unitName)}-02`,
+      msisdn: '628127541082',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'grapari',
+      area_lacci: '24281602',
+      service: 'Migrasi Halo',
+      category: 'Halo',
+      sub_category: 'Aktivasi Pascabayar',
+      q1_ans: '9',
+      q2_ans: '10',
+      q3_ans: '9',
+      q4_ans: '9',
+      q5_ans: '10',
+      q6_ans: 'Pelayanan Pelanggan~Penjelasan lengkap dan langsung aktif.',
+    },
+    {
+      id_trx: `MOB-${sanitizeDocId(unitName)}-03`,
+      msisdn: '628228419305',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'MyGrapari',
+      area_lacci: 'T0000284',
+      service: 'Cetak SIM Mandiri',
+      category: 'Self Service',
+      sub_category: 'MyGraPARI Ganti Kartu',
+      q1_ans: '8',
+      q2_ans: '8',
+      q3_ans: '7',
+      q4_ans: '8',
+      q5_ans: '8',
+      q6_ans: 'Pelayanan Pelanggan~Mesin mudah dipakai dan bebas antre.',
+    },
+    {
+      id_trx: `MOB-${sanitizeDocId(unitName)}-04`,
+      msisdn: '628526311904',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'grapari',
+      area_lacci: '25286808',
+      service: 'Komplain Jaringan',
+      category: 'Network',
+      sub_category: 'Sinyal 4G Tidak Stabil',
+      q1_ans: '5',
+      q2_ans: '6',
+      q3_ans: '5',
+      q4_ans: '6',
+      q5_ans: '6',
+      q6_ans: 'Jaringan~Sinyal sering melemah saat malam hari di area pinggiran.',
+    },
+  ];
+}
+
+export function createSampleBranchFixedRows(unitName = 'GraPARI Painan') {
+  const today = todayISO();
+  return [
+    {
+      id_trx: `FIX-${sanitizeDocId(unitName)}-01`,
+      msisdn: '131144209182',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'grapari',
+      area_lacci: '18011353',
+      service: 'IndiHome Upgrade Speed',
+      category: 'Fixed Broadband',
+      sub_category: 'Upgrade 50 Mbps ke 100 Mbps',
+      q1_ans: '10',
+      q2_ans: '9',
+      q3_ans: '10',
+      q4_ans: '10',
+      q5_ans: '9',
+      q6_ans: 'Customer Service~Proses upgrade IndiHome cepat langsung aktif hari ini.',
+    },
+    {
+      id_trx: `FIX-${sanitizeDocId(unitName)}-02`,
+      msisdn: '131188204190',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'grapari',
+      area_lacci: '25286808',
+      service: 'Gangguan Modem ONT',
+      category: 'Fixed Broadband',
+      sub_category: 'Lampu LOS Merah',
+      q1_ans: '6',
+      q2_ans: '6',
+      q3_ans: '5',
+      q4_ans: '6',
+      q5_ans: '6',
+      q6_ans: 'Jaringan~Menunggu kunjungan teknisi agak lama saat hujan.',
+    },
+    {
+      id_trx: `FIX-${sanitizeDocId(unitName)}-03`,
+      msisdn: '131155019283',
+      survey_date: today,
+      unit_name: unitName,
+      unit_type: 'grapari',
+      area_lacci: '24281602',
+      service: 'Pembayaran & Isolir',
+      category: 'Billing Fixed',
+      sub_category: 'Buka Isolir IndiHome',
+      q1_ans: '9',
+      q2_ans: '10',
+      q3_ans: '9',
+      q4_ans: '9',
+      q5_ans: '10',
+      q6_ans: 'Pelayanan Pelanggan~Dibantu buka isolir dengan cepat dan jelas.',
+    },
+  ];
+}
