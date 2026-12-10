@@ -1,5 +1,6 @@
 import {
   bootstrapUserSession,
+  firebaseInitError,
   onUserAuthChange,
   signInWithGoogle,
   signOutUser,
@@ -439,6 +440,19 @@ function showLoadingState(show) {
  * - ctx.onUnitFilterChange(cb) -> dipanggil saat Admin mengganti filter unit di topbar
  */
 export function initPageShell(activePageId, onReady) {
+  if (firebaseInitError) {
+    const overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[95] bg-slate-950/90 flex items-center justify-center p-4';
+    overlay.innerHTML = `
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-7">
+        <h2 class="text-base font-bold text-rose-700">Konfigurasi Firebase Belum Lengkap</h2>
+        <p class="mt-2 text-sm text-slate-600 leading-relaxed">${escHtml(firebaseInitError)}</p>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    return;
+  }
+
   const invitedUnit = captureInvitedUnitFromUrl();
   showLoadingState(true);
 
