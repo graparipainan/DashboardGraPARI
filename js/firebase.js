@@ -26,6 +26,7 @@ import {
   DEFAULT_BRANCH_UNITS,
   DEFAULT_CS_LIST,
   DEFAULT_GAS_EXEC_URL,
+  detectDateOrder,
   getRowUniqueKey,
   normalizeRawRow,
   parseSurveyDateInfo,
@@ -523,8 +524,8 @@ function unpackTnpsRow(tuple) {
   };
 }
 
-function getBucketMonthInfo(surveyDate) {
-  const info = parseSurveyDateInfo(surveyDate);
+function getBucketMonthInfo(surveyDate, dateOrder = 'DMY') {
+  const info = parseSurveyDateInfo(surveyDate, dateOrder);
   if (info.year && info.monthNum >= 1 && info.monthNum <= 12) {
     const yearKey = String(info.year).slice(0, 4);
     const monthKey = `${yearKey}${String(info.monthNum).padStart(2, '0')}`;
@@ -644,15 +645,16 @@ export async function batchUploadTnpsRecords(collectionName, rows, uid) {
   const path = `branches/${BRANCH_ID}/${bucketCol}`;
 
   // 1. Kelompokkan baris CSV yang masuk berdasarkan (unit_name, YYYYMM)
+  const normalizedRows = rows.map((rawRow) => normalizeRawRow(rawRow));
+  const dateOrder = detectDateOrder(normalizedRows);
   const grouped = new Map();
   let duplicateInFile = 0;
 
-  rows.forEach((rawRow) => {
-    const clean = normalizeRawRow(rawRow);
+  normalizedRows.forEach((clean) => {
     const rowKey = getRowUniqueKey(clean);
     if (!rowKey) return;
 
-    const { yearKey, monthKey } = getBucketMonthInfo(clean.survey_date);
+    const { yearKey, monthKey } = getBucketMonthInfo(clean.survey_date, dateOrder);
     const groupKey = `${clean.unit_name}||${monthKey}`;
 
     let group = grouped.get(groupKey);
