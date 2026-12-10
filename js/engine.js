@@ -69,18 +69,45 @@ export function formatRupiah(amount) {
   }).format(Number(amount) || 0);
 }
 
+function normalizeUnitTokens(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function stripGrapariPrefix(normStr) {
+  return normStr
+    .replace(/^(my\s*)?grapari\s+(telkomsel\s+|express\s+|telkomgroup\s+)?/i, '')
+    .replace(/^plasa\s+telkom\s+/i, '')
+    .trim();
+}
+
 export function matchUnitName(rowUnit, targetUnit) {
-  const a = String(rowUnit || '').trim().toLowerCase();
-  const b = String(targetUnit || '').trim().toLowerCase();
-  if (!b || b === 'all') return true;
-  if (!a) return false;
-  if (a === b || a.includes(b) || b.includes(a)) return true;
-  const shortB = b.replace(/^grapari\s+/i, '').trim();
-  return shortB.length >= 3 && a.includes(shortB);
+  const normA = normalizeUnitTokens(rowUnit);
+  const normB = normalizeUnitTokens(targetUnit);
+  if (!normB || normB === 'all') return true;
+  if (!normA) return false;
+  if (normA === normB) return true;
+
+  const coreA = stripGrapariPrefix(normA);
+  const coreB = stripGrapariPrefix(normB);
+  if (!coreA || !coreB) return false;
+  if (coreA === coreB) return true;
+
+  // Cocokkan seluruh frase coreB sebagai kata utuh di akhir/awal coreA hanya jika tidak bentrok kota lain
+  // Contoh: "painan" cocok dengan "grapari painan", tapi "padang" tidak cocok dengan "padang sidempuan"
+  const escapedB = coreB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactWordRegex = new RegExp(`(^|\\s)${escapedB}($|\\s)`);
+  if (coreB.split(' ').length >= 2 && exactWordRegex.test(coreA)) return true;
+
+  return false;
 }
 
 export function findCanonicalUnitName(rowUnit, unitList = DEFAULT_BRANCH_UNITS) {
-  for (const unit of unitList) {
+  const sorted = [...(unitList || [])].sort((a, b) => String(b).length - String(a).length);
+  for (const unit of sorted) {
     if (matchUnitName(rowUnit, unit)) return unit;
   }
   return null;
