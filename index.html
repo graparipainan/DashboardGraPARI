@@ -58,19 +58,53 @@
               </div>
               <div id="upload-zone-label" class="text-sm font-bold text-slate-800">Klik atau tarik file CSV tNPS Mobile ke sini</div>
               <p class="text-xs text-slate-500 mt-1">
-                Otomatis menyaring unit sesuai GraPARI aktif &amp; melewati duplikat berdasarkan <span class="font-mono font-semibold text-slate-700">id_trx</span>.
+                CSV nasional dibaca lokal terlebih dahulu (0 kuota Firestore) — Anda bisa pilih GraPARI mana saja yang ingin disimpan.
               </p>
               <input id="csv-file-input" type="file" accept=".csv" class="hidden" />
             </div>
 
-            <!-- Target Filter Upload + Filter Bar -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-              <div id="upload-unit-wrapper">
-                <label for="upload-unit-target" class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Filter Unit saat Upload</label>
-                <select id="upload-unit-target" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-50">
-                  <option value="BRANCH_ALL">Semua GraPARI Branch Padang</option>
-                </select>
+            <!-- Panel Preview & Pilih GraPARI dari CSV (muncul otomatis untuk Branch Admin saat pilih file) -->
+            <div id="csv-preview-panel" class="hidden rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3.5">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 class="text-xs font-bold uppercase tracking-wider text-slate-900">Pilih GraPARI dari File CSV untuk Disimpan</h3>
+                  <p id="csv-preview-summary" class="text-xs text-slate-500 mt-0.5"></p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button id="csv-select-registered-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                    Pilih Unit Terdaftar
+                  </button>
+                  <button id="csv-select-all-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                    Pilih Semua di CSV
+                  </button>
+                  <button id="csv-clear-all-btn" type="button" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-600 cursor-pointer">
+                    Kosongkan
+                  </button>
+                </div>
               </div>
+
+              <input id="csv-unit-search" type="text" placeholder="Cari nama GraPARI di file CSV (misal: Padang, Painan, Solok, Bukittinggi)..." class="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800 bg-white" />
+
+              <div id="csv-unit-checklist" class="max-h-56 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pr-1"></div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input id="csv-autoregister-units" type="checkbox" checked class="rounded border-slate-300 accent-[#E60012]" />
+                  <span>Otomatis tambahkan GraPARI baru ke daftar Unit Branch</span>
+                </label>
+                <div class="flex items-center gap-2">
+                  <button id="csv-cancel-upload-btn" type="button" class="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer">
+                    Batal
+                  </button>
+                  <button id="csv-confirm-upload-btn" type="button" class="px-4 py-2 rounded-lg bg-[#E60012] hover:bg-red-700 text-white text-xs font-bold cursor-pointer transition-colors">
+                    Simpan ke Firestore
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Filter Bar -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
               <div>
                 <label for="filter-scope" class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Klasifikasi Kategori</label>
                 <select id="filter-scope" class="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-800 bg-slate-50">
@@ -119,9 +153,9 @@
                   <option value="Detractor">Detractor (1–6)</option>
                 </select>
               </div>
-              <div>
+              <div class="sm:col-span-2">
                 <label for="filter-search" class="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Cari Responden / CS</label>
-                <input id="filter-search" type="text" placeholder="MSISDN, NIK, CS, komentar..." class="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800 bg-white" />
+                <input id="filter-search" type="text" placeholder="MSISDN, NIK, nama CS, layanan, atau komentar VoC..." class="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-800 bg-white" />
               </div>
             </div>
           </section>
